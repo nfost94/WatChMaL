@@ -4,7 +4,6 @@ Centralizes construction of graph datasets from config (dataset_parameters + tra
 Uses Hydra instantiate - config should contain _target_ pointing to the dataset class.
 Multiple folder paths → one dataset per folder, concatenated with PyGConcatDataset.
 """
-import random
 from omegaconf import DictConfig, ListConfig, OmegaConf
 
 # hydra imports
@@ -73,17 +72,29 @@ def get_dataset(
     base_pyg_folder = dict_config.pop("pyg_data_folder_path", None) or dict_config.pop("folder_path", None) or dict_config.pop("graph_folder_path", None)
     pyg_data_file_names = dict_config.pop("pyg_data_file_names", None) or dict_config.pop("graph_file_names", None)
     
-    if base_pyg_folder is None:
+    # A dataset that assembles its graphs at load time rather than reading a collated file
+    # has no folder of stored tensors to point at; everything it needs is already in
+    # dataset_parameters. It is instantiated below, once the transforms exist.
+    builds_at_load_time = base_pyg_folder is None and pyg_data_file_names is None
+    if builds_at_load_time and '_target_' not in dict_config:
+        raise ValueError(
+            "dataset_parameters must contain either a stored-dataset location "
+            "('pyg_data_folder_path', 'folder_path' or 'graph_folder_path') or a "
+            "'_target_' for a dataset that builds its graphs at load time"
+        )
+
+    if not builds_at_load_time and base_pyg_folder is None:
         raise ValueError("dataset_parameters must contain 'pyg_data_folder_path', 'folder_path', or 'graph_folder_path'")
-    if pyg_data_file_names is None or len(pyg_data_file_names) == 0:
+    if not builds_at_load_time and (pyg_data_file_names is None or len(pyg_data_file_names) == 0):
         raise ValueError("dataset_parameters must contain 'pyg_data_file_names' or 'graph_file_names' (non-empty list)")
-    
-    # Normalize folder paths to list (single str → one-element list)
-    folder_paths = list(base_pyg_folder) if isinstance(base_pyg_folder, (list, ListConfig)) else [base_pyg_folder]
-    
-    n_files = len(pyg_data_file_names)
-    assert n_files in (1, 2), f"pyg_data_file_names must have length 1 (20-inch) or 2 (MPMT), got {n_files}"
-    assert len(folder_paths) > 0, "At least one folder path is required"
+
+    if not builds_at_load_time:
+        # Normalize folder paths to list (single str → one-element list)
+        folder_paths = list(base_pyg_folder) if isinstance(base_pyg_folder, (list, ListConfig)) else [base_pyg_folder]
+
+        n_files = len(pyg_data_file_names)
+        assert n_files in (1, 2), f"pyg_data_file_names must have length 1 (20-inch) or 2 (MPMT), got {n_files}"
+        assert len(folder_paths) > 0, "At least one folder path is required"
 
     # Instantiate transforms
     transform_compose = None
@@ -102,6 +113,10 @@ def get_dataset(
     #         transform = instantiate(trf_config)
     #         mPMT_transform_list.append(transform)
     #     mPMT_transform_compose = T.Compose(mPMT_transform_list)
+
+    if builds_at_load_time:
+        log.info(f"No stored graph folder; instantiating {dict_config['_target_']} directly")
+        return instantiate(dict_config, transforms=transform_compose)
 
     ## Instantiating the dataset(s)
     if len(folder_paths) == 1:
@@ -152,54 +167,3 @@ def match_type(obj_type: str):
             raise ValueError
 
     return to_type
-
-
-def get_transformations(transformations, transform_names):
-    """
-    Returns a list of transformation functions from an object and a list of names of the desired transformations, where
-    the object has functions with the given names.
-
-    Parameters
-    ----------
-    transformations : object containing the transformation functions
-    transform_names : list of strings
-
-    Returns
-    -------
-
-    """
-    if transform_names is not None:
-        for transform_name in transform_names:
-            assert hasattr(transformations, transform_name), f"Error: There is no defined transform named {transform_name}"
-        transform_funcs = [getattr(transformations, transform_name) for transform_name in transform_names]
-        return transform_funcs
-    else:
-        return None
-
-
-def apply_random_transformations(transforms, data, segmented_labels=None):
-    """
-    Randomly chooses a set of transformations to apply, from a given list of transformations, then applies those that
-    were randomly chosen to the data and returns the transformed data.
-
-    Parameters
-    ----------
-    transforms : list of callable
-        List of transformation functions to apply to the data.
-    data : array_like
-        Data to transform
-    segmented_labels
-        Truth data in the same format as data, to also apply the same transformation.
-
-    Returns
-    -------
-    data
-        The transformed data.
-    """
-    if transforms is not None:
-        for transformation in transforms:
-            if random.getrandbits(1):
-                data = transformation(data)
-                if segmented_labels is not None:
-                    segmented_labels = transformation(segmented_labels)
-    return data

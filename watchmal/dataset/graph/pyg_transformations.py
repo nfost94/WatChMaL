@@ -17,11 +17,6 @@ This file should contain all the callables (i.e python functions or class with a
 used for creating graph datasets.
 
 """
-
-# À FAIRE : 
-# 30/01 :  - Ajouter une erreur si les tailles de feat/target_norm et du nombre de features dans data.x/y ne correspondent pas
-#          - Ajouter de la doc sur les appels [0] et [1]
-# 14/02 :  - Mettre à jour la doc de cette fonction
 class Normalize(torch.nn.Module):
     """Normalize a torch_geometric Data object with mean and standard deviation.
     Given mean: ``(mean[1],...,mean[n])`` and std: ``(std[1],..,std[n])`` for ``n``
@@ -93,7 +88,8 @@ class Normalize(torch.nn.Module):
             
             # Erwan - To do : add support for multi dim target with log norm
             if self.target_apply_log[0]:
-                data.y = (data.y.log() - self.target_norm[1].log()) / (self.target_norm[0].log() - self.target_norm[1].log() + self.eps)
+                # log1p, as for the features above.
+                data.y = (torch.log1p(data.y) - torch.log1p(self.target_norm[1])) / (torch.log1p(self.target_norm[0]) - torch.log1p(self.target_norm[1]) + self.eps)
             else :
                 data.y = (data.y - self.target_norm[1]) / (self.target_norm[0] - self.target_norm[1] + self.eps)
 

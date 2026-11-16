@@ -284,7 +284,7 @@ class CheRP(nn.Module):
             global_dim = int(use_nhits) + int(use_event_total_charge)
             self.global_token_proj = nn.Linear(global_dim, hidden_channels) ##single learned projection
 
-        self.encoder = NodeEncoder(in_channels, hidden_channels, use_gelu=True)  # node encoder for PMT features
+        self.encoder = NodeEncoder(in_channels, hidden_channels, activation='gelu')  # node encoder for PMT features
         ## Final regression/classifcation head
         self.head = nn.Sequential(
                 nn.LayerNorm(hidden_channels),
