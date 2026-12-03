@@ -61,7 +61,7 @@ def _engine_label(hydra_config) -> str:
     return parts[-1] if parts else "engine"
 
 
-def run(rank, gpu_list, dataset, wandb_run, hydra_config, global_hydra_config):
+def run(rank, gpu_list, dataset, wandb_run_info, hydra_config, global_hydra_config):
 
     ngpus = len(gpu_list)
     is_distributed = ngpus > 1
@@ -70,6 +70,29 @@ def run(rank, gpu_list, dataset, wandb_run, hydra_config, global_hydra_config):
         for k in list(os.environ.keys()):
             if k.startswith('WANDB_'):
                 log.info(f"wandb env var {k}: {os.getenv(k)}")
+
+    # main.py finishes the parent's wandb run before spawning and hands us only picklable
+    # identifiers (wandb_run_info) -- a live wandb.Run's IPC connection to its background
+    # service process doesn't survive being pickled through mp.spawn's fresh interpreter
+    # per worker, so re-attaching from inside this process is what actually gets a working
+    # connection, not a silently-dead copy of the parent's run. Done before configure_log()
+    # below (and before anything else that logs): wandb.init() patches sys.stdout for its
+    # console-capture ("Logs" tab), and Python's logging module binds its StreamHandler to
+    # whatever sys.stdout object exists at configure_log() time -- doing this after would
+    # leave that handler pointed at the pre-wandb stdout, so log.info(...) would keep
+    # working locally but never show up in wandb's Logs tab, even though wandb_run.log(...)
+    # metric calls (which don't go through logging/stdout) would be unaffected.
+    if rank == 0 and wandb_run_info is not None:
+        import wandb
+        wandb_run = wandb.init(
+            id=wandb_run_info["id"],
+            entity=wandb_run_info["entity"],
+            project=wandb_run_info["project"],
+            dir=wandb_run_info["dir"],
+            resume="must",
+        )
+    else:
+        wandb_run = None
 
     # ---- determinism ---- #
     # Before the device is touched: CUBLAS_WORKSPACE_CONFIG has to be set before the
@@ -100,7 +123,6 @@ def run(rank, gpu_list, dataset, wandb_run, hydra_config, global_hydra_config):
         ddp_setup(rank, world_size=ngpus, master_port=master_port, device=device)
         configure_log(global_hydra_config.job_logging, global_hydra_config.verbose)
 
-    wandb_run = wandb_run if rank == 0 else None
     log.info(f"Running worker {rank} on device : {device} with wandb_run : {wandb_run}")
 
     # Each worker announced itself above; from here on keep INFO/DEBUG on rank 0 only so

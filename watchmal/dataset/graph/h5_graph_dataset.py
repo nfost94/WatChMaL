@@ -55,10 +55,12 @@ class H5GraphDataset(H5Dataset):
         Node feature columns, in order, from ``charge``, ``time``, ``x``, ``y``, ``z``.
         The width of ``data.x`` is ``len(feature_keys)`` and must equal the model's
         ``in_channels``.
-    target_key : str
-        Name of the HDF5 array read into ``data.y``. Values are passed through unmapped;
-        mapping particle codes to class indices is the job of the ``MapLabels`` transform,
-        as it is for the stored datasets.
+    target_key : str or sequence of str
+        Name(s) of the HDF5 array(s) read into ``data.y``. A single name gives a plain
+        per-event value; a list is concatenated in order into one tensor (e.g. for
+        MultiTaskLoss/GeometricMeanLoss's head_dims-sliced view of data.y). Values are
+        passed through unmapped; mapping particle codes to class indices is the job of
+        the ``MapLabels`` transform, as it is for the stored datasets.
     geometry_index_by : {"auto", "identifier", "row"}
         How the geometry file is indexed. ``"auto"`` honours its identifier column when it
         has one. ``"row"`` reproduces the historical behaviour, in which the identifier is
@@ -142,7 +144,14 @@ class H5GraphDataset(H5Dataset):
             np.stack([columns[key] for key in self.feature_keys], axis=1)
         )
         pos = torch.from_numpy(np.ascontiguousarray(positions))
-        y = torch.as_tensor(np.atleast_1d(self.targets[self.target_key][item]))
+        if isinstance(self.target_key, str):
+            y = torch.as_tensor(np.atleast_1d(self.targets[self.target_key][item]))
+        else:
+            # Concatenated in target_key's order to match MultiTaskLoss/GeometricMeanLoss's
+            # head_dims-sliced view of data.y -- one combined tensor, not a dict of tensors.
+            y = torch.cat([
+                torch.as_tensor(np.atleast_1d(self.targets[k][item])) for k in self.target_key
+            ])
 
         data = PyGData.Data(x=x, pos=pos, y=y)
         # A plain int, not the sampler's numpy scalar: ConvertAndToDict copies this into

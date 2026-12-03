@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch_geometric.utils import softmax
-from .node_encoder import NodeEncoder
+from watchmal.model.node_encoder import NodeEncoder
 '''
 CheRP: Cherenkov Ring Perceiver
 A refinement of CLSGAT with a Perceiver/Set Transformer-style token bottleneck; the sparse/dense attention
@@ -251,8 +251,17 @@ class CheRP(nn.Module):
         pre_norm=False, ##For shallow networks, pre_norm is not needed and can underfit; for deeper networks, pre_norm is recommended to avoid gradient issues/stability
         shared_token_transformer=True, ##T2T latent trasnformer is shared across all layers (weight-tied) or not (one per layer)
         use_compile=True, ##torch.compile reduces VRAM usage and should retain speed, (feedback welcome)
+        log_stats=False, ##diagnostic only: collect self.head's ReLU activation stats (frac_dead, mean)
+                         ##into self._head_act_stats each forward call. Plain instance attribute, not a
+                         ##buffer/parameter -- state_dict() and checkpoint transferability are unaffected
+                         ##whether this is on or off.
+        global_feature_noise=0.0, ##training-only relative gaussian noise (std) on the n_hits / event_total_charge
+                                  ##global inputs, so they can't act as an exact per-event lookup key. Like
+                                  ##node_dropout it is gated on self.training and adds no parameters/buffers,
+                                  ##so state_dict() and checkpoint transferability are unaffected.
     ):
         super().__init__()
+        self.log_stats = log_stats
 
         self.hidden_channels       = hidden_channels
         self.num_heads             = num_heads
@@ -264,6 +273,7 @@ class CheRP(nn.Module):
         self.num_special_tokens    = 1   # CLS only
         self.total_tokens          = num_tokens + self.num_special_tokens
         self.node_dropout          = node_dropout
+        self.global_feature_noise  = global_feature_noise
         self.pre_norm              = pre_norm
         self.shared_token_transformer = shared_token_transformer
 
@@ -275,7 +285,7 @@ class CheRP(nn.Module):
 
         token_init = torch.empty(num_tokens, hidden_channels)
         nn.init.orthogonal_(token_init)
-        self.token_embed = nn.Parameter(token_init)   # learned, orthogonally initialised
+        self.register_buffer('token_embed', token_init)   # frozen: fixed orthogonal basis, never trained
 
         self.cls_token = nn.Parameter(torch.zeros(1, hidden_channels))
         nn.init.normal_(self.cls_token, std=0.02)
@@ -330,6 +340,8 @@ class CheRP(nn.Module):
             if self.use_event_total_charge:
                 feats.append(data.event_total_charge.unsqueeze(1))
             global_input = torch.cat(feats, dim=1).to(batch.device).float()
+            if self.training and self.global_feature_noise > 0.0:
+                global_input = global_input * (1.0 + self.global_feature_noise * torch.randn_like(global_input))
             cls = cls + self.global_token_proj(global_input).unsqueeze(1)
 
         all_tokens = torch.cat([cls, base_toks], dim=1)   # CLS (hint-initialised, if enabled) at slot 0
@@ -380,11 +392,35 @@ class CheRP(nn.Module):
 
         token_out = tokens.view(batch_size, self.total_tokens, -1)
 
+        # Diagnostic only -- plain instance attributes, not buffers/parameters, so they
+        # never touch state_dict() and a checkpoint trained with this present loads
+        # identically to one without it. Pulled by the engine for wandb logging when
+        # present (hasattr-gated there); the base model's weights are unaffected either
+        # way, and forward() behaves the same whether or not anything reads these after.
+        with torch.no_grad():
+            token_norm = F.normalize(token_out, p=2, dim=-1)
+            sim = torch.bmm(token_norm, token_norm.transpose(1, 2)).mean(dim=0)
+            sim.fill_diagonal_(0)
+            self.token_sim        = sim.sum(dim=-1) / (self.total_tokens - 1)
+            self.token_sim_matrix = sim
+
         for layer in self.transformerend_layers:
             token_out = layer(token_out)
 
         cls_out = token_out[:, 0, :]   # CLS token at slot 0
         ##MLP head for regression/classification on CLS token
-        output = self.head(cls_out)
-       
+        if not self.log_stats:
+            output = self.head(cls_out)
+        else:
+            output = cls_out
+            head_act_stats = {}
+            for name, layer in self.head.named_children():
+                output = layer(output)
+                if isinstance(layer, (nn.ReLU, nn.GELU)):
+                    head_act_stats[f'head_{name}'] = {
+                        'frac_dead': (output.abs() < 1e-6).float().mean().item(),
+                        'mean': output.abs().mean().item(),
+                    }
+            self._head_act_stats = head_act_stats
+
         return output

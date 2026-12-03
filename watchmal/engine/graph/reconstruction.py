@@ -201,10 +201,73 @@ class ReconstructionEngine(BaseEngine):
 
                 # --- Logs in wandb --- #
                 if self.wandb_run is not None:
-                    self.wandb_run.log(
-                        {'train_batch_' + k: v for k, v in outputs.items()} |
+                    log_dict = (
+                        {'train_batch_' + k: v for k, v in outputs.items()}
+                        |
                         {'train_batch_' + k: v for k, v in metrics.items()}
+                        |
+                        (
+                            {
+                                f'token_sim_{t}': self.module.token_sim[t].item()
+                                for t in range(self.module.token_sim.shape[0])
+                            }
+                            if hasattr(self.module, 'token_sim')
+                            else {}
+                        )
+                        |
+                        (
+                            {
+                                f'act_dead_frac/{n}': s['frac_dead']
+                                for n, s in self.module._head_act_stats.items()
+                            }
+                            |
+                            {
+                                f'act_mean/{n}': s['mean']
+                                for n, s in self.module._head_act_stats.items()
+                            }
+                            if hasattr(self.module, '_head_act_stats')
+                            else {}
+                        )
                     )
+
+                    # Periodic token-similarity heatmap -- diagnostic only, pulled from
+                    # the model if present (see cherp.py); doesn't affect training either
+                    # way, so this is skipped entirely for models that don't set it.
+                    if (
+                        step % (val_interval * 100) == 0
+                        and hasattr(self.module, 'token_sim_matrix')
+                    ):
+                        import matplotlib.pyplot as plt
+                        import wandb  # optional dependency; only needed for this image
+
+                        mat = self.module.token_sim_matrix.cpu().float().numpy()
+                        T = mat.shape[0]
+
+                        fig, ax = plt.subplots(figsize=(T, T))
+                        im = ax.imshow(mat, vmin=-1, vmax=1, cmap='RdBu_r')
+                        plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+
+                        for i in range(T):
+                            for j in range(T):
+                                val = mat[i, j]
+                                text_color = 'white' if abs(val) > 0.5 else 'black'
+                                ax.text(
+                                    j, i, f'{val:.2f}',
+                                    ha='center', va='center',
+                                    fontsize=8, color=text_color,
+                                )
+
+                        ax.set_xticks(range(T))
+                        ax.set_xticklabels([f't{i}' for i in range(T)])
+                        ax.set_yticks(range(T))
+                        ax.set_yticklabels([f't{i}' for i in range(T)])
+                        ax.set_title('Token cosine similarity')
+
+                        plt.tight_layout()
+                        log_dict['token_sim_matrix'] = wandb.Image(fig)
+                        plt.close(fig)
+
+                    self.wandb_run.log(log_dict)
 
                 # --- Analysis-compatible CSV (one row per training step) --- #
                 self.tracker.train_step(self.iteration + step, self.epoch, metrics)

@@ -99,17 +99,26 @@ class Normalize(torch.nn.Module):
 class MapLabels(torch.nn.Module):
     """
     Arguments:
-        label_set (list of integers) : which label to assign the PID to. 
-            For example label_set=[11, 13, 111] will convert 11 -> 0, 13 -> 1 and 111 -> 2. 
+        label_set (list of integers) : which label to assign the PID to.
+            For example label_set=[11, 13, 111] will convert 11 -> 0, 13 -> 1 and 111 -> 2.
+        label_col (int, optional) : column of data.y holding the label. When given, only
+            that column is remapped and the other columns (e.g. regression targets) are
+            kept; when None, data.y is the label and is replaced by the mapped index.
     """
-    def __init__(self, label_set: list):
+    def __init__(self, label_set: list, label_col: int | None = None):
         super().__init__()
         self.label_set = list(label_set)
+        self.label_col = label_col
 
     def forward(self, data):
-        new_target = self.label_set.index(data.y)
-        data.y = torch.tensor([new_target])
+        if self.label_col is None:
+            new_target = self.label_set.index(data.y)
+            data.y = torch.tensor([new_target])
+            return data
 
+        y = data.y.clone()
+        y[..., self.label_col] = self.label_set.index(int(y[..., self.label_col].item()))
+        data.y = y
         return data
 
 
@@ -182,6 +191,82 @@ class AddFeaturesInData(torch.nn.Module):
 
             setattr(data, name, value)
 
+        return data
+
+
+class AddFeaturesToNodes(AddFeaturesInData):
+    """AddFeaturesInData's per-event features (n_hits, event_total_charge), normalised the same way, as extra
+    input columns on every hit instead of event attributes, so the event's scale reaches the model through each
+    node's features. Inserted into data.x at ``insert_at``, before the PMT positions (RandomCylindricalTransform
+    reads the last three columns as positions). Runs before Normalize, which needs an entry per inserted column
+    (max 1, min 0, no log: they are already normalised)."""
+
+    def __init__(self, *args, insert_at=2, **kwargs):
+        super().__init__(*args, **kwargs)
+        assert set(self.feature_names) <= {'n_hits', 'event_total_charge'}, \
+            "AddFeaturesToNodes takes the scalar per-event features only"
+        self.insert_at = insert_at
+
+    def forward(self, data):
+        data = super().forward(data)
+        n = data.x.size(0)
+        cols = torch.stack([getattr(data, name).reshape(()).expand(n).to(data.x.dtype)
+                            for name in self.feature_names], dim=1)
+        for name in self.feature_names:
+            del data[name]
+        data.x = torch.cat([data.x[:, :self.insert_at], cols, data.x[:, self.insert_at:]], dim=1)
+        return data
+
+
+class FiTQunPrimaryHits(torch.nn.Module):
+    """Keeps the hits fiTQun's sub-eventing gives its primary fit, from a file written by
+    RootToH5Graph's make_subevents.py (one row per event of the dataset's h5, read at data.idx):
+    each PMT's earliest hit in the primary window [start, end), minus the hits within
+    [-30, +60] ns residual of an in-gate sub-event (fiTQun::MaskIngates), the residual taken from
+    the window's prefit vertex. Runs first, on the raw hit times (column ``time_col`` of data.x)
+    and positions (data.pos), before any transform shifts or rotates them."""
+
+    C0 = 29.9792458  # cm/ns
+
+    def __init__(self, subevent_path, time_col=0, n_water=1.38, res=(30., 60.)):
+        super().__init__()
+        import h5py
+        with h5py.File(subevent_path, "r") as f:  # small: read whole, shared by forked workers
+            self.window = f["window"][:]
+            self.vertex = f["vertex"][:]
+            self.ingate_peaks = f["ingate_peaks"][:]
+        self.time_col = time_col
+        self.inv_cwt = n_water / self.C0
+        self.res = tuple(res)
+
+    def forward(self, data):
+        i = data.idx
+        t = data.x[:, self.time_col].double()
+        pos = data.pos.double()
+        w0, w1 = (float(v) for v in self.window[i])
+        if not np.isfinite(w0):
+            raise ValueError(f"No sub-event window for event {i}: was make_subevents.py run over it?")
+
+        in_win = torch.nonzero((t >= w0) & (t < w1)).squeeze(1)
+        # fQEventManager::SetGate: one hit per PMT, its earliest (hits of a PMT share a position)
+        _, pmt = torch.unique(pos[in_win], dim=0, return_inverse=True)
+        order = torch.argsort(pmt * (w1 - w0 + 1.) + (t[in_win] - w0), stable=True)
+        first = torch.ones(order.numel(), dtype=torch.bool)
+        first[1:] = pmt[order[1:]] != pmt[order[:-1]]
+        keep = torch.zeros(t.numel(), dtype=torch.bool)
+        keep[in_win[order[first]]] = True
+
+        peaks = self.ingate_peaks[i]
+        peaks = peaks[np.isfinite(peaks)]
+        if peaks.size:
+            vtx = torch.as_tensor(self.vertex[i, :3], dtype=torch.float64)
+            tof_corr = t - torch.linalg.norm(pos - vtx, dim=1) * self.inv_cwt
+            for tp in peaks:
+                r = tof_corr - float(tp)
+                keep &= ~((r >= -self.res[0]) & (r <= self.res[1]))
+
+        data.x = data.x[keep]
+        data.pos = data.pos[keep]
         return data
 
 

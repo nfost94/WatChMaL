@@ -151,17 +151,25 @@ class RegressionEngine(ReconstructionEngine):
         with torch.set_grad_enabled(grad_enabled):
 
             model_out = self.model(self.data)
-            
-            loss = self.criterion(model_out, self.target)
+
+            # GeometricMeanLoss/MultiTaskLoss return (loss, head_losses) so the per-head
+            # breakdown can be logged too; a plain scalar-returning loss still works
+            # unchanged. This is engine-side handling only -- it doesn't touch model_out.
+            result = self.criterion(model_out, self.target)
+            if isinstance(result, tuple):
+                loss, head_losses = result
+            else:
+                loss, head_losses = result, {}
 
             # Log data about the outputs
             outputs['pred_min']    = model_out.min()
             outputs['pred_max']    = model_out.max()
             outputs['pred_mean']   = model_out.mean()
             outputs['pred_median'] = model_out.median()
-            
+
             # Log data about the metrics
             metrics['loss']     = loss
+            metrics.update({f'loss_{name}': v for name, v in head_losses.items()})
 
             if forward_type == 'test':
                 outputs['pred'] = model_out

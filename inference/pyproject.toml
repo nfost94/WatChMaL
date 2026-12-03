@@ -1,0 +1,24 @@
+# watchmal_inference: runs WatChMaL models exported to ONNX (watchmal/export/onnx_export.py) with numpy and
+# onnxruntime only - no torch, torch_geometric or WatChMaL checkout. Installable on its own:
+#   pip install "git+<WatChMaL repo>#subdirectory=inference"     or     pip install ./inference
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "watchmal-inference"
+version = "0.1.0"
+description = "Run WatChMaL models exported to ONNX, with numpy and onnxruntime only"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy", "onnxruntime>=1.14"]   # 1.14: the first onnxruntime with opset 18, the export's
+
+[project.optional-dependencies]
+test = ["pytest", "onnx"]   # onnx only to build the tests' small model
+
+[tool.setuptools]
+packages = ["watchmal_inference"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
