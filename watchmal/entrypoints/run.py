@@ -89,7 +89,7 @@ def run(rank, gpu_list, dataset, wandb_run_info, hydra_config, global_hydra_conf
             entity=wandb_run_info["entity"],
             project=wandb_run_info["project"],
             dir=wandb_run_info["dir"],
-            resume="must",
+            resume="allow",
         )
     else:
         wandb_run = None

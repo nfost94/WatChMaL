@@ -1,0 +1,39 @@
+# Transforms of the CheRP SSL training with masked views (main/ssl_track_masked.yaml, ssl_track_bottleneck_masked.yaml).
+# AddUnhitPMTs appends the event's unhit PMTs as rows (time and charge 0), so RandomCylindricalTransform (one rotation / flip
+# of the whole event, shared by every view) and Normalize (time 550-1900 ns, log charge 0-1000, +-3300 cm) act on hits and
+# PMTs together. The views: watchmal/dataset/graph/ssl_views.py.
+
+transforms:
+  AddUnhitPMTs:
+    _target_: watchmal.dataset.graph.ssl_views.AddUnhitPMTs
+    geometry_file: ${data.dataset.dataset_parameters.geometry_file}   # the dataset's PMT positions
+    time_col: 0
+    charge_col: 1
+    pos_cols: [2, 3, 4]
+  RandomCylindricalTransform:
+    _target_: watchmal.dataset.graph.ssl_views.RandomCylindricalTransform   # the positions only
+  Normalize:
+    _target_: watchmal.dataset.graph.pyg_transformations.Normalize
+    apply_log: [False, True, False, False, False]
+    eps: 1.0e-12
+    feat_norm:
+      - [1900, 1000, 3300, 3300, 3300]
+      - [550, 0.0, -3300, -3300, -3300]
+  PatchReconViews:
+    _target_: watchmal.dataset.graph.ssl_views.PatchReconViews
+    feat_norm: ${..Normalize.feat_norm}
+    apply_log: ${..Normalize.apply_log}
+    eps: ${..Normalize.eps}
+    geometry_file: ${data.dataset.dataset_parameters.geometry_file}   # the dataset's PMT positions
+    time_col: 0
+    charge_col: 1
+    num_student_views: 3
+    masked_fraction: [0.25, 0.75]     # per view, uniform: at least this fraction of the hits is masked (the last patch can overshoot)
+    patch_radius_cm: [200.0, 600.0]   # per patch, uniform
+    unhit_per_masked: 1.0             # unhit queries per view <= this x masked hits (weighted back to all patch PMTs)
+    time_noise_ns: 1.0                # on the visible hits
+    charge_noise: 0.05                # relative, on the visible hits
+  ConvertAndToDict:
+    _target_: watchmal.dataset.graph.pyg_transformations.ConvertAndToDict
+    feature_to_type: float32
+    target_to_type: float32

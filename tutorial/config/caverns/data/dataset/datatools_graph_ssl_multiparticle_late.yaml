@@ -1,0 +1,20 @@
+# The multi-particle set plus the late-ring set (2026-12-21), combined by
+# CAVERNS/CheRP/multiparticle/combine.py: rows 0-1,243,606 the multi-particle file as before, then 398,371 events of
+# configs/late_rings.yaml (a non-leading particle in half the events waits 30-700 ns and starts up to 10 m away; Michel or
+# power-law energies; all particles contained). multiparticle_late_indices.npz: val and test the 50,000 + 50,000 of
+# multiparticle_indices.npz (same rows, so validation losses compare with runs on the multi-particle set alone); train
+# those 1,143,607 + 388,371 late-ring events; late_test_idxs the other 10,000 late-ring events. trigger_time is loaded only
+# so the dataset has a target (the pre-training does not use it).
+
+split_path: /user/nfost94/HKSim/Current_Analysis/Watchmal/multiparticle_late_indices.npz
+target_names: ["trigger_time"]   # the engine reads data.dataset.target_names; nothing uses it in the pre-training
+
+dataset_parameters:
+  _target_: watchmal.dataset.graph.h5_graph_dataset.H5GraphDataset
+  h5_path: /data/nfost94/hdf5/multiparticle_late_datatools.h5
+  geometry_file: /user/nfost94/HKSim/Current_Analysis/Watchmal/hk_geometry/geometry.npz
+  feature_keys: ["time", "charge", "x", "y", "z"]
+  target_key: trigger_time
+  geometry_index_by: auto
+  geometry_id_offset: auto
+  use_memmap: True

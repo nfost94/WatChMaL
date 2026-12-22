@@ -1,0 +1,36 @@
+# Transforms of the CheRP SSL training on the whole event, nothing masked (the track autoencoder, main/ssl_track_bottleneck_full.yaml).
+# Only for CheRPTrackBottleneckSSL, whose query rows read nothing but the tracks' numbers.
+# AddUnhitPMTs appends the event's unhit PMTs as rows (time and charge 0), so RandomCylindricalTransform (one rotation / flip
+# of the whole event, shared by every view) and Normalize (time 550-1900 ns, log charge 0-1000, +-3300 cm) act on hits and
+# PMTs together. The views: watchmal/dataset/graph/ssl_views.py.
+
+transforms:
+  AddUnhitPMTs:
+    _target_: watchmal.dataset.graph.ssl_views.AddUnhitPMTs
+    geometry_file: ${data.dataset.dataset_parameters.geometry_file}   # the dataset's PMT positions
+    time_col: 0
+    charge_col: 1
+    pos_cols: [2, 3, 4]
+  RandomCylindricalTransform:
+    _target_: watchmal.dataset.graph.ssl_views.RandomCylindricalTransform   # the positions only
+  Normalize:
+    _target_: watchmal.dataset.graph.pyg_transformations.Normalize
+    apply_log: [False, True, False, False, False]
+    eps: 1.0e-12
+    feat_norm:
+      - [1900, 1000, 3300, 3300, 3300]
+      - [550, 0.0, -3300, -3300, -3300]
+  FullReconViews:
+    _target_: watchmal.dataset.graph.ssl_views.FullReconViews
+    feat_norm: ${..Normalize.feat_norm}
+    apply_log: ${..Normalize.apply_log}
+    eps: ${..Normalize.eps}
+    time_col: 0
+    charge_col: 1
+    unhit_per_hit: 1.0      # unhit queries <= this x the event's hits, from the whole detector
+    time_noise_ns: 1.0      # on the shown hits
+    charge_noise: 0.05
+  ConvertAndToDict:
+    _target_: watchmal.dataset.graph.pyg_transformations.ConvertAndToDict
+    feature_to_type: float32
+    target_to_type: float32

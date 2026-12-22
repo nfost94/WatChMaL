@@ -20,6 +20,8 @@ through :class:`watchmal.dataset.common.geometry.DetectorGeometry`, which resolv
 returns every array in identifier order.
 """
 
+import time
+
 import numpy as np
 import torch
 import torch_geometric.data as PyGData
@@ -118,6 +120,7 @@ class H5GraphDataset(H5Dataset):
         )
 
     def __getitem__(self, item):
+        t0 = time.perf_counter()
         # The parent sets event_hit_pmts / event_hit_charges / event_hit_times for this
         # event, and initialises the file handles on first use.
         super().__getitem__(item)
@@ -160,4 +163,7 @@ class H5GraphDataset(H5Dataset):
         # and receive a python int, so this only bites the load-time path.
         data.idx = int(item)
 
-        return data if self.transforms is None else self.transforms(data)
+        if self.transforms is None:
+            return data
+        data.read_s = time.perf_counter() - t0   # the read, for TimedCompose (timed_compose.py), which removes it
+        return self.transforms(data)

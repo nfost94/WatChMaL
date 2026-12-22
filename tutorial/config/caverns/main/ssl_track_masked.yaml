@@ -1,0 +1,53 @@
+# CheRP SSL, masked views, CheRPTrackSSL (the query rows read the track tokens through the frame).
+# Run from the repository root:
+#   NCCL_P2P_DISABLE=1 python main.py --config-path=$PWD/tutorial/config/caverns/main --config-name=ssl_track_masked \
+#       "hydra.searchpath=['file://$PWD/tutorial/config/caverns']"
+# gpu_list: set it to free GPUs.
+
+MASTER_PORT: 12391
+find_unused_parameters: False
+seed: 1234
+deterministic: False
+gpu_list: [3,4,5]
+
+hydra:
+  job:
+    chdir: true
+
+launch_wandb: True
+
+defaults:
+  - wandb: cherp_ssl
+  - model: CheRPSSL_track
+
+  - engine: gnn_pretrain_hit_recon
+
+  - data/dataset@data.dataset: datatools_graph_ssl_multiparticle_late
+  - data/transforms@data.transforms: ssl_masked
+
+  - tasks/train: ssl_train
+  - sampler@tasks.train.data_loaders.train.sampler_config: subset_random
+  - sampler@tasks.train.data_loaders.validation.sampler_config: subset_random
+
+  - loss@tasks.train.loss: hit_recon
+  - optimizers@tasks.train.optimizers: adamW
+
+  - scheduler@tasks.train.scheduler: onecycle_reg
+
+  - _self_
+
+tasks:
+  train:
+    epochs: 5
+    data_loaders:
+      train:
+        batch_size: 147   # global, floor(147 / n_gpus) per GPU: 49 on 3
+      validation:
+        batch_size: 147
+    optimizers:
+      lr: 1.0e-3
+      weight_decay: 0.04
+    scheduler:
+      max_lr: 1.0e-3
+      total_steps: 52200    # >= 5 epochs * 1,531,978 / 147 = 52,109 steps (3 GPUs); OneCycle stops the run if it is exceeded
+      pct_start: 0.05       # 2,610 warm-up steps

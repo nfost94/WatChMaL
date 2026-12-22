@@ -1,0 +1,25 @@
+# Training task of the CheRP SSL training (main/ssl_*.yaml). Masked views make each event several views, so batches are
+# smaller than a plain training's. Set scheduler.total_steps to epochs * (train events / batch_size).
+
+epochs: 10
+val_interval: 20
+checkpointing: True
+
+data_loaders:
+  train:
+    split_key: train_idxs
+    is_graph: True
+    drop_last: True
+    persistent_workers: False
+    pin_memory: False
+    num_workers: 8
+    batch_size: 256
+
+  validation:
+    split_key: val_idxs
+    is_graph: True
+    drop_last: True
+    persistent_workers: False
+    pin_memory: False
+    num_workers: 8
+    batch_size: 256

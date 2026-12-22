@@ -1,0 +1,7 @@
+_target_: torch.optim.lr_scheduler.OneCycleLR
+max_lr: 2e-3
+total_steps: 155000
+pct_start: 0.01
+anneal_strategy: cos
+div_factor: 20
+final_div_factor: 2000

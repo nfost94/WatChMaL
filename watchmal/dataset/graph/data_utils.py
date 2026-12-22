@@ -15,6 +15,7 @@ import torch_geometric.transforms as T
 
 # watchmal imports
 from watchmal.dataset.graph.pyg_concat import PyGConcatDataset
+from watchmal.dataset.graph.timed_compose import TimedCompose
 from watchmal.utils.logging_utils_caverns import setup_logging
 
 log = setup_logging(__name__)
@@ -103,7 +104,7 @@ def get_dataset(
         for _, trf_config in transforms_config['transforms'].items():
             transform = instantiate(trf_config)
             transform_list.append(transform)
-        transform_compose = T.Compose(transform_list)
+        transform_compose = TimedCompose(transform_list)   # T.Compose with per-event transform times (timed_compose.py)
 
     # mPMT transforms (not yet supported)
     # mPMT_transform_compose = None

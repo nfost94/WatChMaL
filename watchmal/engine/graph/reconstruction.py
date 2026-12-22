@@ -5,6 +5,7 @@ Inherits from BaseEngine.
 
 # generic imports
 import numpy as np
+import time
 from datetime import datetime
 from abc import abstractmethod
 
@@ -168,6 +169,17 @@ class ReconstructionEngine(BaseEngine):
             indice = batch.get("indice")
         return indice.to(self.device) if indice is not None else None
 
+    TIMING_KEYS = ('data', 'mount', 'step', 'log')
+
+    def _gather_timing(self, values):
+        """values (len(TIMING_KEYS),) of this rank -> (ranks, len(TIMING_KEYS)) numpy, every rank's, in rank order."""
+        t = torch.as_tensor(values, dtype=torch.float64, device=self.device)
+        if not self.is_distributed:
+            return t.unsqueeze(0).cpu().numpy()
+        gathered = [torch.empty_like(t) for _ in range(torch.distributed.get_world_size())]
+        torch.distributed.all_gather(gathered, t)
+        return torch.stack(gathered).cpu().numpy()
+
     def sub_train(self, loader, val_interval):
         """
         Each process performs its own (train and) sub_train. Outputs are gathered in the main train() loop.
@@ -177,8 +189,26 @@ class ReconstructionEngine(BaseEngine):
 
         metrics_epoch_history = {"loss": 0}
 
+        # per-step timing (s), summed since the last display, gathered from every rank there: data = waiting on the
+        # loader; mount = the batch to the device; step = forward, backward, optimiser and scheduler up to the metrics'
+        # .item() (which syncs the GPU); log = the rest (rank 0's wandb / csv logging)
+        timing, n_timed = np.zeros(len(self.TIMING_KEYS)), 0
+        # the data workers' time per event (TimedCompose, watchmal/dataset/graph/timed_compose.py): the read and each
+        # transform, summed over the events of the steps since the last display; worker_names None if the chain is not timed
+        transforms = getattr(self.dataset, 'transforms', None)
+        worker_names = transforms.names if hasattr(transforms, 'names') else None
+        if worker_names is not None:
+            worker_sum, worker_events = np.zeros(len(worker_names)), 0
+        t_prev = time.perf_counter()
+
         for step, train_data in enumerate(loader):
+            t_data = time.perf_counter()
+            if worker_names is not None and 'data' in train_data and 'transform_s' in train_data['data']:
+                event_times = train_data['data'].transform_s   # (events, len(worker_names)), on the CPU
+                worker_sum += event_times.double().sum(0).numpy()
+                worker_events += event_times.size(0)
             self._mount_batch(train_data)
+            t_mount = time.perf_counter()
 
             # Call forward: make a prediction & measure the average error using data = self.data
             outputs, metrics  = self.forward(forward_type='train')
@@ -195,6 +225,21 @@ class ReconstructionEngine(BaseEngine):
             # v.item() converts torch.tensors to python floats (and detachs + moves to cpu)
             metrics = {k: v.item() for k, v in metrics.items()}
             outputs = {k: v.item() for k, v in outputs.items()}
+            t_step = time.perf_counter()
+            timing += (t_data - t_prev, t_mount - t_data, t_step - t_mount, 0.0)
+            n_timed += 1
+
+            # every rank reaches the display steps together, so the gather is collective there and nowhere else
+            timing_per_rank = None
+            if step % val_interval == 0:
+                timing_per_rank = self._gather_timing(timing / n_timed)   # (ranks, len(TIMING_KEYS))
+                timing_steps = n_timed
+                timing, n_timed = np.zeros(len(self.TIMING_KEYS)), 0
+                if worker_names is not None:
+                    ##per rank: ms per event of the read and each transform, then the summed worker seconds per batch
+                    worker_per_rank = self._gather_timing(np.append(1e3 * worker_sum / max(worker_events, 1),
+                                                                    worker_sum.sum() / timing_steps))
+                    worker_sum, worker_events = np.zeros(len(worker_names)), 0
 
             # For now we only monitor rank 0
             if self.rank == 0:
@@ -267,6 +312,16 @@ class ReconstructionEngine(BaseEngine):
                         log_dict['token_sim_matrix'] = wandb.Image(fig)
                         plt.close(fig)
 
+                    if timing_per_rank is not None:
+                        log_dict |= {f'timing/{k}_rank{r}': float(timing_per_rank[r, i])
+                                     for r in range(timing_per_rank.shape[0])
+                                     for i, k in enumerate(self.TIMING_KEYS)}
+                        if worker_names is not None:
+                            log_dict |= {f'timing/worker_{k}_ms_rank{r}': float(worker_per_rank[r, i])
+                                         for r in range(worker_per_rank.shape[0])
+                                         for i, k in enumerate(worker_names)}
+                            log_dict |= {f'timing/worker_batch_s_rank{r}': float(worker_per_rank[r, -1])
+                                         for r in range(worker_per_rank.shape[0])}
                     self.wandb_run.log(log_dict)
 
                 # --- Analysis-compatible CSV (one row per training step) --- #
@@ -280,8 +335,19 @@ class ReconstructionEngine(BaseEngine):
                 if ( self.rank == 0 ) :
                     log.info(f"GPU : {self.device} | Steps : {step + 1}/{len(loader)} | Iteration : {self.iteration + step} | Batch Size : {loader.batch_size}")
                     log.info(f"Batch metrics {', '.join(f'{k}: {v:.5g}' for k, v in metrics.items())}")
-                    
-        
+                    log.info(f"Timing s/step, mean of {timing_steps} steps: " + " | ".join(
+                        f"rank {r} " + " ".join(f"{k} {timing_per_rank[r, i]:.3f}" for i, k in enumerate(self.TIMING_KEYS))
+                        for r in range(timing_per_rank.shape[0])))
+                    if worker_names is not None:
+                        log.info("Data workers, ms/event (and summed s/batch): " + " | ".join(
+                            f"rank {r} " + " ".join(f"{k} {worker_per_rank[r, i]:.1f}" for i, k in enumerate(worker_names))
+                            + f" (batch {worker_per_rank[r, -1]:.2f} s)"
+                            for r in range(worker_per_rank.shape[0])))
+
+            # this step's logging, counted with the next display's steps
+            timing[3] += time.perf_counter() - t_step
+            t_prev = time.perf_counter()
+
         self.iteration += ( step + 1 )
 
         if self.rank == 0:

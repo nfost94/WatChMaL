@@ -1,0 +1,9 @@
+entity: mathieu-ferey-laboratoire-leprince-ringuet
+project: HK_dirReg_Naomi
+dir: /scratch/nfost94/wandb/
+tags:
+  - "cherp"
+  - "ssl"
+  - "tracks"
+job_type: train_val
+notes: "CheRP SSL with tracks"
