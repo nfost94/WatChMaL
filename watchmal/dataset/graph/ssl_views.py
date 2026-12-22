@@ -1,5 +1,5 @@
 """
-Views of the CheRP SSL training (watchmal/engine/graph/pretrain_hit_recon.py), built per event in the data workers so the
+Views of the CheRP SSL training (watchmal/engine/graph/ssl.py), built per event in the data workers so the
 GPU gets them ready and does no data-dependent selection. Randomness from torch's generator, which PyTorch seeds differently
 in every worker.
 

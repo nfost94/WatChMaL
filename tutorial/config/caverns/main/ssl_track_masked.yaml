@@ -20,7 +20,7 @@ defaults:
   - wandb: cherp_ssl
   - model: CheRPSSL_track
 
-  - engine: gnn_pretrain_hit_recon
+  - engine: ssl
 
   - data/dataset@data.dataset: datatools_graph_ssl_multiparticle_late
   - data/transforms@data.transforms: ssl_masked

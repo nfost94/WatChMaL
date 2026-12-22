@@ -36,7 +36,7 @@ from watchmal.utils.logging_utils_caverns import setup_logging
 log = setup_logging(__name__)
 
 
-class PretrainHitReconEngine(ReconstructionEngine):
+class SSLEngine(ReconstructionEngine):
     def __init__(
         self,
         target_key,
@@ -147,7 +147,7 @@ class PretrainHitReconEngine(ReconstructionEngine):
     # ---- not used by the pre-training ---- #
 
     def to_disk_data_reformat(self, *args, **kwargs):
-        raise NotImplementedError("PretrainHitReconEngine has no predictions to save")
+        raise NotImplementedError("SSLEngine has no predictions to save")
 
     def make_plots(self, *args, **kwargs):
-        raise NotImplementedError("PretrainHitReconEngine has no predictions to plot")
+        raise NotImplementedError("SSLEngine has no predictions to plot")

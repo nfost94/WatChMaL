@@ -1,5 +1,5 @@
 """
-Loss of the CheRP SSL hit reconstruction (watchmal/engine/graph/pretrain_hit_recon.py, watchmal/model/cherp_ssl/), on the
+Loss of the CheRP SSL hit reconstruction (watchmal/engine/graph/ssl.py, watchmal/model/cherp_ssl/), on the
 query rows (masked or asked-for hits and unhit PMTs; dataset/graph/ssl_views.py):
 - occupancy: BCE of the hit logit, weighted by query_weight (unhit queries weighted back to all the unhit PMTs they stand for);
 - time and charge: the asked-for hits' NLLs, computed by the model's hit head (watchmal/model/cherp_ssl/heads.py: its density

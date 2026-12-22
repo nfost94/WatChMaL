@@ -1,6 +1,6 @@
 """
 CheRP SSL with tracks: hit reconstruction where every prediction is made from a few Cherenkov tracks. No truth anywhere: the
-tracks are learned only because the hits can't be predicted without them. Engine watchmal/engine/graph/pretrain_hit_recon.py,
+tracks are learned only because the hits can't be predicted without them. Engine watchmal/engine/graph/ssl.py,
 loss watchmal/loss/hit_recon.py; masked views (PatchReconViews) or the whole event (FullReconViews), ssl_views.py.
 
 Tokens per view: [registers | track tokens]. Registers: token blocks only. Each track token carries a track (track_light.py,

@@ -1,7 +1,7 @@
-# Engine of the CheRP SSL training (watchmal/engine/graph/pretrain_hit_recon.py): one forward over the views, the model's
+# Engine of the CheRP SSL training (watchmal/engine/graph/ssl.py): one forward over the views, the model's
 # penalty added to the gradient, per-parameter gradient clipping. Masked and whole-event views alike (views per event read
 # from the batch).
-_target_: watchmal.engine.graph.pretrain_hit_recon.PretrainHitReconEngine
+_target_: watchmal.engine.graph.ssl.SSLEngine
 target_key: 'target'      # loaded, not used
 clip_grad: 3.0
 time_span_ns: 1350.0      # Normalize's time range (1900 - 550 ns) = 1 normalised unit, for time_resolution_ns
