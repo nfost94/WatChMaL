@@ -1,6 +1,6 @@
 """
 PMTNeighbours: every pair of PMTs of a detector closer than a maximum radius, as a table built once from the geometry
-file's positions (2026-12-10), for placing spherical patches around PMTs without distance matrices.
+file's positions, for placing spherical patches around PMTs without distance matrices.
 
 The table is CSR over the PMTs (rows of the geometry file): row p holds the PMTs within max_radius_cm of PMT p (p itself
 included, at distance 0) in increasing distance, so the PMTs of a sphere of radius r <= max_radius_cm around p are the
@@ -10,7 +10,7 @@ first searchsorted(dist[row p], r) entries (distance < r). HK (19,746 PMTs, 600 
 patches(hit_pmt, k, ...) is PatchReconViews' patch rule (ssl_views.py): spheres of radius uniform in
 [lo, hi) around random hits not yet in a patch, added until at least k hits are in the patches (the last can overshoot) or
 max_patches. The hits are taken in one random order; a hit is a centre iff no earlier sphere covers its PMT, so each
-centre is a uniform draw from the hits still visible, as in the one-at-a-time loop it replaces. The draws use torch's
+centre is a uniform draw from the hits still visible. The draws use torch's
 generator (seeded per data worker).
 """
 import numpy as np

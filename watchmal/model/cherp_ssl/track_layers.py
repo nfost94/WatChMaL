@@ -1,6 +1,6 @@
 """
-Cherenkov attention of the CheRP SSL track models (track_ssl.py): attention through the tracks' frame, both ways. From the
-track_dials (2026-12-19) and slot_track models.
+Cherenkov attention of the CheRP SSL track models (track_ssl.py): attention through the tracks' frame, both ways. Used by
+both models.
 
 For each row (a PMT) and track the model builds pair features (track_ssl.py frame): where the PMT sits in the track's frame
 (TrackDials' geometry), how late the hit is on the track (0 on a query row, whose time is never used), the track's share of

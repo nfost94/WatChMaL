@@ -1,6 +1,6 @@
 """
-The shared layers of the CheRP SSL track models (track_ssl.py): norms, token blocks, the blocked layout, the plain n2t and
-t2n, Fourier features, and two small helpers.
+The shared layers of the track models (track_ssl.py): norms, token blocks, the blocked layout, the plain n2t and t2n
+attention, Fourier features, and two small helpers.
 
 - DynamicTanh / make_norm / _post_norm: the norms ('layernorm' or 'dyt').
 - TokenTransformerBlock (t2t): self-attention over an event's tokens, then an MLP.
@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-DYT_ALPHA_INIT = 0.5   # the paper's default (and OmniLearned's)
+DYT_ALPHA_INIT = 0.5   # DyT's default (Zhu et al., "Transformers without Normalization", arXiv:2503.10622)
 
 
 class DynamicTanh(nn.Module):
@@ -46,7 +46,7 @@ def _post_norm(x, norm_alpha, norm_weight, norm_bias):
     return F.layer_norm(x, (x.size(-1),), norm_weight, norm_bias)
 
 
-##Latent Transformer Block (t2t) for the latent tokens; can be shared across all layers or not
+##t2t: self-attention over an event's tokens, then an MLP
 class TokenTransformerBlock(nn.Module):
     def __init__(self, hidden_channels, num_heads, dropout=0.0, pre_norm=False, norm_type='layernorm'):
         super().__init__()
@@ -228,7 +228,7 @@ class CompiledLayerCore(nn.Module):
         ##an event without hits keeps 0 here
         token_agg = (event_acc / event_sum.clamp_min(1e-30).unsqueeze(-1)).to(query_x.dtype)   # (events, heads, tokens, head_dim)
         token_agg = token_agg.permute(0, 2, 1, 3).reshape(num_events, -1, self.num_heads * self.head_dim)
-        ##special tokens (none in this model since the CLS was removed) have no hits
+        ##the special tokens (the registers) read no hits
         agg = torch.cat([token_agg.new_zeros((num_events, num_special_tokens, token_agg.size(-1))), token_agg], dim=1)
         agg = agg.reshape(query_x.size(0), -1)
 
@@ -299,7 +299,7 @@ class AttentionLayer(nn.Module):
             kv_in     = kv_x
             norm_alpha, norm_weight, norm_bias = getattr(self.norm, 'alpha', None), self.norm.weight, self.norm.bias
 
-        ##the latent tokens' queries; special tokens (none here) have no hits to attend
+        ##the latent tokens' queries; the special tokens (the registers) read no hits
         Q = self.q_proj(mlp_query).view(batch_size, -1, self.num_heads, self.head_dim)[:, num_special_tokens:]
         K_hm = to_heads(self.k_proj(kv_in), num_blocks, self.num_heads, self.head_dim)
         V_hm = to_heads(self.v_proj(kv_in), num_blocks, self.num_heads, self.head_dim)

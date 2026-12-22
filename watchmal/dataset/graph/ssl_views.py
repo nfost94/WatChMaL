@@ -75,8 +75,7 @@ class AddUnhitPMTs(torch.nn.Module):
 class RandomCylindricalTransform(torch.nn.Module):
     """
     A random rotation about z, then an upside-down flip (z -> -z) half the time, of the positions data.x[:, -3:]; nothing
-    else. The positions-only part of other_transformations.RandomCylindricalTransform (a file outside git), with the same
-    draws, so the views are the same as with it.
+    else. One draw per event, shared by all its views.
     """
     def forward(self, data):
         device = data.x.device
@@ -206,7 +205,7 @@ class PatchReconViews(torch.nn.Module):
 
 class FullReconViews(torch.nn.Module):
     """
-    One view of the whole event, nothing masked (the track autoencoder, 2026-12-22). Rows, in this order:
+    One view of the whole event, nothing masked (the track autoencoder). Rows, in this order:
     - every hit, shown: masked False, query_weight 0, with the noise (_Noise);
     - every hit again, asked for: masked True, query_weight 1, time and charge 0, recon_target its clean time and charge;
     - unhit PMTs from the whole detector, asked for: at most unhit_per_hit x the event's hits, picked at random, each

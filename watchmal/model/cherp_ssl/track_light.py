@@ -1,33 +1,34 @@
 """
-The tracks of the CheRP SSL track models (track_ssl.py) and the light each makes at each PMT (TrackDials). From the
-track_dials (2026-12-19) and slot_track models; no truth anywhere.
+The tracks of the track models (track_ssl.py) and the light each makes at each PMT (TrackDials): the predicted charge [F2]
+and expected time [F4] of an extended track, as in fiTQun (tags and references: cherp_ssl/__init__.py).
 
-Track (9 raw numbers): direction d, vertex v (cm), start time t0 (ns), and two dials:
-- light: ln N, N the Cherenkov photons the track makes (free down to "off");
-- type: tau in [0, 1], 0 muon-like, 1 electron-like (gammas too). Smooth, bounded, starts at 1/2. Not a probability.
-The dials set the whole ring. Each setting (RING_CURVES) is a smooth curve in ln N at either end, and the type dial slides
-between the two curves (in the log for widths and length, in the logit for the shoulder fraction), so any dial position is
-one single ring: the cone angle tc (a slow muon's is smaller), the width of the sharp edge, the width and share of the
-shoulders, and the track length l. The momentum follows as well (momentum(), for the probes). The curves are cubics fitted
-once to fiTQun's WCSim Cherenkov profiles (CProf_{11,13}, 25-3000 and 160-3000 MeV/c) by CheRP/track_tables/
-fit_ring_curves.py: they put 3-7% (e) and 5-11% (mu) of the light at the wrong angle. Not learned.
+Track (NUM_TRACK = 9 raw numbers): direction d, vertex v (cm), start time t0 (ns), and two dials:
+- light: ln N, N the Cherenkov photons the track makes (down to "off");
+- type: in [0, 1], 0 muon-like, 1 electron-like (gammas too). Smooth and bounded, starting at 1/2. Not a probability.
+The dials set the whole ring [F3]. Each ring setting (RING_CURVES) is a cubic in ln N for muons and one for electrons, and
+the type slides between the two (in the log for the widths and the length, in the logit for the shoulder share): the cone
+angle tc (a slow muon's is smaller), the widths of the sharp edge and of the shoulders, the shoulders' share, the track
+length l, and the momentum (momentum(), for probes). The cubics were fitted once to fiTQun's Cherenkov profile tables
+(CProf_11 electrons, 25-3000 MeV/c; CProf_13 muons, 160-3000 MeV/c) and put 3-7% (e) and 5-11% (mu) of the light at the
+wrong angle. Not learned.
 
 Light at a PMT at x, with theta0 and theta0 + D its angles off the track seen from the track's start and end, and K the
 cumulative of the edge shape (two logistics around tc, sharp and shoulder):
     direct   = yield N [K(theta0 + D) - K(theta0)] / l x (r / rho^2) exp(-path / L_att) f(incidence)
     indirect = yield N x (at most INDIRECT_MAX) x a learned curve of the angle and distance from the vertex
     arrival  = t0 + s / c + path n / c,   s the emission point, held within the track
-which is the light made evenly along the track, each bit of it at tc up to the edge shape. yield (PE cm^2 per photon) is one
-learned number for the detector; f = 0.1 + 0.9 cos(incidence). Every ring is blurred further by the model's blur (radians),
-added in quadrature to both widths. Approximate by construction: the light even along the track (a shower's is not),
-beta = 1 in the arrival time, one attenuation length.
+That is light made evenly along the track, each part of it at tc up to the edge shape, corrected for distance,
+transmission and angular acceptance as in [F2]; the indirect curve stands in for fiTQun's scattering function. yield
+(PE cm^2 per photon) is one learned number for the detector; f = 0.1 + 0.9 cos(incidence). The model's blur (radians) is
+added in quadrature to both widths. Approximations: the light even along the track (a shower's is not), beta = 1 in the
+arrival time, one attenuation length.
 
-Start times: the first tracks are prompt tracks, t0 free and starting at START_NS. The last num_delayed are delayed tracks
-(decay electrons): t0 = the prompt tracks' mean t0 (weighted by light, no gradient) + a delay between DELAY_MIN_NS and the
-end of the window, a sigmoid that starts half way.
+Start times: the first tracks are prompt, t0 free around START_NS. The last num_delayed are delayed (decay electrons):
+t0 = the prompt tracks' light-weighted mean t0 (no gradient) + a delay from DELAY_MIN_NS to the end of the window, a
+sigmoid that starts half way.
 
-The rows come in blocks of one event each (layers.block_layout): settings() turns the raw tracks into all a ring needs once,
-and forward() takes each block's tracks once (a gather per block, not per row, whose backward was slow).
+The rows come in blocks of one event each (layers.block_layout): settings() turns the raw tracks into everything a ring
+needs, once, and forward() takes each block's tracks once, not each row's.
 """
 import math
 
@@ -38,7 +39,7 @@ import torch.nn.functional as F
 from watchmal.model.cherp_ssl.layers import _log1mexp, _zero_linear
 
 C_CM_PER_NS = 29.9792458
-N_WATER = 1.38                    # light's travel time (fiTQun's nwtr)
+N_WATER = 1.38                    # index for the light's travel time, fiTQun's nwtr [F4]
 ATTENUATION_CM = 8000.0           # placeholder, not tuned
 VERTEX_SCALE_CM = 1000.0
 VERTEX_LIMIT_CM = 3500.0          # per axis; the PMTs sit within +-3300 cm
@@ -61,7 +62,7 @@ TYPE_LIMIT = 3.0                              # the type's sigmoid is used withi
 START_NS = 900.0                              # the prompt tracks; the window is 550-1900 ns
 DELAY_MIN_NS, WINDOW_END_NS = 100.0, 1900.0   # a delayed track's t0: at least this after the prompt time, up to the end
 T0_SCALE_NS = 100.0
-YIELD_INIT = -9.58                            # ln PE per photon at 10 m, from 54 true single rings (mu, e, gamma agree to 1-4%)
+YIELD_INIT = -9.58                            # ln PE per photon at 10 m, starting value (from true single rings)
 INDIRECT_MAX = 0.5                            # the indirect light, at most the direct light's average over all directions
 INDIRECT_INIT = -3.0                          # its curve's start: sigmoid(-3) = 5% of that maximum
 NUM_SETTINGS = 13                             # TrackDials.settings, per track

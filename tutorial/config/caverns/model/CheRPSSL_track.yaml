@@ -5,7 +5,7 @@ _target_: watchmal.model.cherp_ssl.track_ssl.CheRPTrackSSL
 in_channels: 5          # data.x = [time, charge, x, y, z]
 hidden_channels: 128
 num_heads: 8
-num_layers: 4           # 1 plain + 3 Cherenkov (3 + 2 learned worse in 4,000-step tests)
+num_layers: 4           # 1 plain + 3 Cherenkov
 num_plain_layers: 1
 num_tracks: 6
 num_delayed: 2          # of them: delayed tracks, at least 100 ns after the prompt ones
@@ -23,7 +23,7 @@ frame_hidden: 32        # the learned (bounded) part of the attention bias, both
 hit_pos_norm: [-3300.0, 3300.0]   # cm
 hit_time_norm: [550.0, 1900.0]    # ns
 blur_deg: [15.0, 0.0]   # blur added to every ring, from the first to the blur_steps-th training step; not learned
-blur_steps: 10000       # about 1 epoch of the multi-particle + late-ring set at batch 147
+blur_steps: 10000       # training steps
 delayed_blur_ns: 100.0  # extra width of the delayed tracks' arrival peaks, shrinking to 0 over blur_steps
 overlap_weight: 0.1     # not tuned
 

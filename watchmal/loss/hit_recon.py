@@ -1,20 +1,19 @@
 """
 Loss of the CheRP SSL hit reconstruction (watchmal/engine/graph/ssl.py, watchmal/model/cherp_ssl/), on the
 query rows (masked or asked-for hits and unhit PMTs; dataset/graph/ssl_views.py):
-- occupancy: BCE of the hit logit, weighted by query_weight (unhit queries weighted back to all the unhit PMTs they stand for);
+- occupancy: BCE of the hit logit, the unhit / hit part of the per-PMT likelihood (fiTQun [F1], cherp_ssl/__init__.py), weighted by query_weight (unhit queries weighted back to all the unhit PMTs they stand for);
 - time and charge: the asked-for hits' NLLs, computed by the model's hit head (watchmal/model/cherp_ssl/heads.py: its density
   has learned parameters, so it runs in the model's forward) at the targets dequantise() gives.
 Each term is averaged within each view (over its queries, resp. its masked hits), then over the views, so every view (and,
-with the same number of views per event, every event) counts the same whatever its number of hits and masked fraction
-(since 2026-12-09; before, every query of the batch counted the same, so large, heavily masked views dominated).
+with the same number of views per event, every event) counts the same whatever its number of hits and masked fraction.
 
 loss = occupancy_weight * occupancy + time_weight * time + charge_weight * charge.
 
-dequantise (2026-12-11; the engine calls it before the model): the digitiser writes charge on a grid of charge_step and time
+dequantise (the engine calls it before the model): the digitiser writes charge on a grid of charge_step and time
 on a grid of time_step_ns, and a flexible density scored on grid values can lower its NLL without limit by spiking on them.
 Each masked hit's target gets fresh uniform noise across its grid cell every step, in raw units (charge before log1p),
 then is normalised as Normalize does. The inputs the model reads are untouched. Hits in the zero-charge cell (raw charge
-below charge_step / 2; all exactly 0 in classification_datatools.h5, 1.86% of hits) are not jittered in charge: they are
+below charge_step / 2) are not jittered in charge: they are
 censored, their target charge set to the cell's upper edge (charge_step / 2, normalised), and the head scores the
 probability of the cell (heads.py).
 """

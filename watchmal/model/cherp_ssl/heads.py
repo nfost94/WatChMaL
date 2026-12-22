@@ -1,31 +1,30 @@
 """
-The hit head of the CheRP SSL track models (track_ssl.py): per query row, from the tracks' light there and the row's state,
-the hit logit and the density of the hit's normalised time and charge. The density has learned parameters, so it is
-evaluated here, inside the model's forward (DDP), at the targets the engine passes in (dequantised by the loss,
-watchmal/loss/hit_recon.py HitReconLoss.dequantise).
+TrackLightHead, the hit head of the track models (track_ssl.py): the per-PMT likelihood [F1] at each query row, from the
+tracks' expected light there and the row's state. Its density has learned parameters, so it is evaluated inside the
+model's forward, at the targets the engine passes in (HitReconLoss.dequantise, watchmal/loss/hit_recon.py).
+Tags [F1]-[F7] and the references: cherp_ssl/__init__.py.
 
-Columns (COLUMNS), per query:
+Expected light: each track's direct and indirect light and arrival time at the row come from the tracks (track_light.py,
+[F2], [F4]). The row's state corrects them within fixed limits: the light by a factor e^(+-log_light_correction), the time
+by +-time_correction_ns. The limits keep the hits predicted from the tracks. mu = the tracks' light + a fixed dark floor.
+The shapes below have parameters that are learned functions of the light (_ShapeNet), shared by every PMT and event:
+- unhit [F7]: P(unhit) = exp(-eff mu), eff in (0, 1) a learned function of log mu;
+- charge [F6]: a mixture of num_charge_components Gaussians in normalised log charge, parameters from log mu. A hit in the
+  zero-charge cell is scored as the mixture's probability below the cell's edge;
+- time [F5]: a mixture of every track's direct peak (a Gaussian; offset and width from the summed direct light) and
+  scattered tail (ftsct's shape; from the summed indirect light), each at its track's arrival time, and the dark floor
+  (uniform over time_window), each weighted by its share of mu.
+
+Columns (COLUMNS), per query row:
   0 logit            hit / no hit
-  1 time_nll         -log p(t | event)
-  2 charge_nll       -log p(q | event); on censored hits -log(P(q <= edge) / edge): the probability of the zero-charge
-                     cell, with everything the density puts below 0 charge, averaged over the cell
+  1 time_nll         -log p(t)
+  2 charge_nll       -log p(q); on censored hits -log(P(q <= edge) / edge), the zero-charge cell's probability averaged
+                     over the cell
   3 time_median      4 charge_median
-  5 time_q16         6 time_q84         7 charge_q16       8 charge_q84    (normalised; no gradient)
-  9 dark_fraction    the dark floor's share of the expected light
-Every NLL is the exact one plus 0.5 log(2 pi) (HALF_LOG_2PI), so the numbers compare with the runs before 2026-12-11. The
-time median and quantiles are those of the brightest track's direct peak only.
-
-TrackLightHead: fiTQun's per-PMT likelihood (~/HKSim/WCSim_alma9/fiTQun/fiTQun.cc: nglogL, ftdir, ftsct, fpunhit) with its
-closed-form shapes, their parameters learned as functions of the expected light, shared by every PMT and event. The expected
-direct and indirect light of each track and its arrival time come from the tracks; the row's state only corrects them within
-fixed limits (light by e^(+-log_light_correction), time by +-time_correction_ns): an unbounded correction let the rows predict
-the hits without the tracks (slot_track, 2026-12-18). mu = the tracks' light + a fixed dark floor.
-- occupancy: P(unhit) = exp(-eff(log mu) mu), eff in (0, 1) a learned shared function (the threshold correction);
-- charge: a mixture of num_charge_components Gaussians in normalised log charge, from a shared network of log mu; the
-  zero-charge cell is scored as the mixture's probability below its edge;
-- time: a mixture over every track's direct peak (a Gaussian, offset and width from a shared network of the summed direct
-  light) and indirect tail (ftsct's shape, from the summed indirect light) at its own arrival time, and the dark floor
-  (uniform over time_window), each weighted by its share of the expected light.
+  5 time_q16         6 time_q84         7 charge_q16       8 charge_q84    (normalised units; no gradient)
+  9 dark_fraction    the dark floor's share of mu
+The NLLs are the exact ones plus 0.5 log(2 pi) (HALF_LOG_2PI). The time median and quantiles are those of the brightest
+track's direct peak.
 """
 import math
 
@@ -72,7 +71,7 @@ def _log_gauss(x, mean, log_sigma):
 
 
 def _log_scattered(r, offset, log_sigma, log_gamma):
-    """fiTQun's scattered-light time shape (fiTQun.cc ftsct), normalised: with u = r - offset, exp(-u^2 / 2 sigma^2) for
+    """fiTQun's scattered-light time shape (ftsct) [F5], normalised: with u = r - offset, exp(-u^2 / 2 sigma^2) for
     u < 0 and (u / gamma + 1) exp(-u / gamma) for u >= 0, over sigma sqrt(2 pi) / 2 + 2 gamma. Each branch sees only its
     own side of u (the dropped branch never makes a NaN)."""
     sigma, gamma = torch.exp(log_sigma), torch.exp(log_gamma)
@@ -83,7 +82,8 @@ def _log_scattered(r, offset, log_sigma, log_gamma):
 
 
 class TrackLightHead(nn.Module):
-    """The module docstring's head. time_norm: [min, max] of the Normalize (ns); dark_mu: PE per PMT per window, fixed."""
+    """The module docstring's head. time_norm: [min, max] of the Normalize's time (ns); dark_mu: the dark-noise PE per PMT
+    per readout window, fixed."""
     def __init__(self, in_dim, hidden_dim=128, time_norm=(550.0, 1900.0), dark_mu=0.0698, log_light_correction=0.5,
                  time_correction_ns=5.0, shape_hidden_dim=64, num_charge_components=3, log_scale_range=(-10.0, 3.0),
                  log_mu_range=(-20.0, 8.0), time_window=(0.0, 1.0), efficiency_init=0.98, charge_bisection_steps=24):

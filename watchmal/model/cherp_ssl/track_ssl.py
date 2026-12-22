@@ -1,6 +1,7 @@
 """
 CheRP SSL with tracks: hit reconstruction where every prediction is made from a few Cherenkov tracks. No truth anywhere: the
-tracks are learned only because the hits can't be predicted without them. Engine watchmal/engine/graph/ssl.py,
+tracks are learned only because the hits can't be predicted without them. fiTQun tags [F1]-[F7] and the overall data flow:
+cherp_ssl/__init__.py. Engine watchmal/engine/graph/ssl.py,
 loss watchmal/loss/hit_recon.py; masked views (PatchReconViews) or the whole event (FullReconViews), ssl_views.py.
 
 Tokens per view: [registers | track tokens]. Registers: token blocks only. Each track token carries a track (track_light.py,
@@ -14,11 +15,11 @@ Encoder (num_layers, of them the first num_plain_layers plain):
   tracks are corrected, the frame is recomputed, and the visible hits read the tracks through it (TrackWriteLayer; not after
   the last layer, where nothing reads them).
 The two models differ only in how the query rows (masked hits and unhit PMTs: position and the mask flag) are decoded:
-- CheRPTrackSSL: each query row reads the track tokens through the frame in every Cherenkov layer (the 2026-12-21
-  track_dials_end model). The tokens have read the visible hits, so only masking keeps the answer from the query rows.
+- CheRPTrackSSL: each query row reads the track tokens through the frame in every Cherenkov layer. The tokens have read
+  the visible hits, so only masking keeps the answer from the query rows.
 - CheRPTrackBottleneckSSL: the query rows read nothing from the encoder but the final tracks' numbers: each track's final
   theta becomes a token (an MLP of direction, vertex, t0, ln N, type, length, delayed or not), read through the final frame
-  readout_layers times (the 2026-12-21 track_bottleneck model). Light can only be explained by a track's numbers, so it
+  readout_layers times. Light can only be explained by a track's numbers, so it
   also trains with nothing masked (the track autoencoder, FullReconViews).
 Both: the hit head (heads.TrackLightHead) reads the query rows' states with the final tracks' light.
 
@@ -32,9 +33,7 @@ gets its gradient: it dims, moves or changes time. A cost, not a ban.
 
 For speed: the visible hits and the query rows are in blocks of their own; the frame takes each block's tracks once; the frame
 and the Cherenkov layers are compiled (the methods, so the state dict keeps its names); the plain layers, the token blocks and
-the writes run in bf16, the frame, the Cherenkov reads and the hit head in fp32. 4,000-step tests (2026-12-21/22,
-CheRP/cherp_profiling/short_train_tracks.py): 1 plain + 3 Cherenkov layers learn as well as all-Cherenkov track_dials at a
-quarter of the time; 3 + 2 learns worse.
+the writes run in bf16, the frame, the Cherenkov reads and the hit head in fp32.
 
 After each forward (no gradient, not in the state dict): self.last_theta (Cherenkov layers + 1, views, tracks, 9), the raw
 tracks after the plain layers and after each Cherenkov layer; track_light.physical gives their physical values and
