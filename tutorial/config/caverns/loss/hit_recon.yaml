@@ -1,18 +1,7 @@
-# Loss of the CheRP SSL training (watchmal/loss/hit_recon.py): occupancy BCE over the query PMTs and the
-# hit head's NLLs of the asked-for hits' time and charge (computed in the model, heads.py), each averaged per view then over the
-# views. Fixed weights of 1. dequantise() jitters the masked hits' targets across their digitiser grid cells every step and
-# censors the zero-charge cell (see the module docstring).
+# Loss of the CheRP SSL training (watchmal/loss/hit_recon.py): occupancy BCE over the query PMTs and the hit head's NLLs of
+# the asked-for hits' time and charge (computed in the model, heads.py), each averaged per view then over the views. The
+# targets come dequantised from the views (data/transforms/ssl_*.yaml: charge_step, time_step_ns).
 _target_: watchmal.loss.hit_recon.HitReconLoss
 occupancy_weight: 1.0
 time_weight: 1.0
 charge_weight: 1.0
-
-# Normalize's constants, to go between raw and normalised time / charge
-feat_norm: ${data.transforms.transforms.Normalize.feat_norm}
-apply_log: ${data.transforms.transforms.Normalize.apply_log}
-eps: ${data.transforms.transforms.Normalize.eps}
-
-# The digitiser's grids in the training data (raw units, before Normalize): charge on multiples of 0.3, time on
-# multiples of 0.1 ns. The zero-charge cell's upper edge is charge_step / 2. Change these for other data.
-charge_step: 0.3       # raw charge grid step
-time_step_ns: 0.1      # time grid step, ns

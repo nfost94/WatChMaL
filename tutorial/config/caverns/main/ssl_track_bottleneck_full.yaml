@@ -19,7 +19,7 @@ launch_wandb: True
 
 defaults:
   - wandb: cherp_ssl
-  - model: CheRPSSL_track_bottleneck_full
+  - model: CheRPSSL_track_bottleneck
 
   - engine: ssl
 
@@ -36,6 +36,10 @@ defaults:
   - scheduler@tasks.train.scheduler: onecycle_reg
 
   - _self_
+
+model:                        # the head's bounded corrections twice as free as with masked views
+  log_light_correction: 1.0
+  time_correction_ns: 10.0
 
 tasks:
   train:

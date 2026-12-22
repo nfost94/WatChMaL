@@ -28,6 +28,8 @@ transforms:
     time_col: 0
     charge_col: 1
     unhit_per_hit: 1.0      # unhit queries <= this x the event's hits, from the whole detector
+    charge_step: 0.3                  # the digitiser's raw charge grid in the training data (asked-for hits' targets jittered across it)
+    time_step_ns: 0.1                 # its time grid, ns
     time_noise_ns: 1.0      # on the shown hits
     charge_noise: 0.05
   ConvertAndToDict:

@@ -3,21 +3,19 @@ CheRP SSL training by hit reconstruction, with watchmal/loss/hit_recon.py (HitRe
 watchmal/dataset/graph/ssl_views.py (PatchReconViews: masked; FullReconViews: the whole event). No targets are used: the
 dataset's targets are loaded and ignored.
 
-Model contract (watchmal/model/cherp_ssl/track_ssl.py): forward(x, batch, batch_size, masked, target, censored) ->
-(Q, NUM_COLUMNS), the hit head's columns (heads.py COLUMNS: hit logit, time and charge NLLs, medians, 16 / 84% quantiles, dark
-fraction) at the query rows x[masked], in that order. batch is the view of each row (event * views + view, sorted) and
-batch_size the number of views; masked marks the query rows; target and censored are the loss's dequantised targets at the
-query rows (HitReconLoss.dequantise; the head's density has learned parameters, so the NLLs are computed in the model's
-forward). The model also leaves a scalar self.penalty after each forward (its overlap penalty): its gradient is added to the
+Model contract (watchmal/model/cherp_ssl/track_ssl.py): model(data) -> (Q, NUM_COLUMNS), the hit head's columns (heads.py
+COLUMNS: hit logit, time and charge NLLs, medians, 16 / 84% quantiles, dark fraction) at the query rows x[masked], in that
+order. data is a batch of views (ssl_views.py); the targets in it are already dequantised, and the head's density has
+learned parameters, so the NLLs are computed in the model's forward. The model also leaves a scalar self.penalty after each forward (its overlap penalty): its gradient is added to the
 loss's, its value is not, so the reported losses, and the checkpoint chosen on them, stay the plain ones. It is logged as
 `penalty` beside the diagnostics.
 
-Per step, on the GPU: the views per event (view_id.max() + 1: the same for every event of a batch), the views' ids, the
-query rows, the model on every view in one forward, the loss. Each gradient is clipped to clip_grad by its own norm.
+Per step, on the GPU: the views' numbers (ssl_views.view_groups), the query rows, the model on every view in one forward,
+the loss. Each gradient is clipped to clip_grad by its own norm.
 
 Logged beside the loss terms (outputs, no gradient), all positive so they can go on a log axis:
 - time_resolution_ns: the geometric mean over the asked-for hits of the predicted half 16-84% width of the time (that of the
-  brightest track's direct peak), in ns (time_span_ns: the Normalize time range, 1 unit);
+  brightest track's direct peak), in ns (feat_norm: the Normalize's; its time range is 1 unit);
 - time_rms_ratio, charge_rms_ratio: the RMS error of the predicted median time / charge over the asked-for hits, divided by
   that of each view's mean over its shown hits (the baseline prediction); below 1 beats the baseline; the targets are the
   dequantised ones;
@@ -30,6 +28,7 @@ Validation runs the same views and loss.
 import torch
 from hydra.utils import instantiate
 
+from watchmal.dataset.graph.ssl_views import view_groups
 from watchmal.engine.graph.reconstruction import ReconstructionEngine
 from watchmal.utils.logging_utils_caverns import setup_logging
 
@@ -47,7 +46,7 @@ class SSLEngine(ReconstructionEngine):
         wandb_run=None,
         dataset=None,
         clip_grad=3.0,
-        time_span_ns=1350.0,
+        feat_norm=((1900.0,), (550.0,)),
     ):
         super().__init__(
             target_key=target_key,
@@ -59,7 +58,7 @@ class SSLEngine(ReconstructionEngine):
             dataset=dataset,
         )
         self.clip_grad = clip_grad
-        self.time_span_ns = time_span_ns
+        self.time_span_ns = float(feat_norm[0][0]) - float(feat_norm[1][0])   # data.x's time column
 
     # ---- set-up ---- #
 
@@ -82,17 +81,14 @@ class SSLEngine(ReconstructionEngine):
 
     def forward(self, forward_type='train'):
         data = self.data
-        num_views = int(data.view_id.max()) + 1
-        num_groups = data.num_graphs * num_views
-
-        groups = data.batch * num_views + data.view_id
+        groups, num_groups = view_groups(data)
         query = torch.nonzero(data.masked).squeeze(1)
 
         query_hit = data.query_hit[query]
         query_weight = data.query_weight[query]
-        target, censored = self.criterion.dequantise(data.recon_target[query], query_hit)
+        target = data.recon_target[query]
 
-        hit_out = self.model(data.x, groups, num_groups, data.masked, target, censored)   # rows in the order of query
+        hit_out = self.model(data)   # rows in the order of query
         losses = self.criterion(hit_out, query_hit, query_weight, groups[query], num_groups)
 
         outputs = self.diagnostics(data, groups, query, hit_out, query_hit, query_weight, target, num_groups, losses)

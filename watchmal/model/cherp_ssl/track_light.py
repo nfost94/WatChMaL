@@ -66,6 +66,7 @@ YIELD_INIT = -9.58                            # ln PE per photon at 10 m, starti
 INDIRECT_MAX = 0.5                            # the indirect light, at most the direct light's average over all directions
 INDIRECT_INIT = -3.0                          # its curve's start: sigmoid(-3) = 5% of that maximum
 NUM_SETTINGS = 13                             # TrackDials.settings, per track
+INDIRECT_HIDDEN = 32                          # width of the indirect light's curve
 
 
 def pmt_normals(pos):
@@ -78,11 +79,11 @@ def pmt_normals(pos):
 
 class TrackDials(nn.Module):
     """The light of each track at each PMT (module docstring). Learned: the light yield and the curve of the indirect light."""
-    def __init__(self, num_delayed=2, hidden=32):
+    def __init__(self, num_delayed=2):
         super().__init__()
         self.num_delayed = int(num_delayed)
         self.log_yield = nn.Parameter(torch.tensor(YIELD_INIT))
-        self.indirect = nn.Sequential(nn.Linear(2, hidden), nn.GELU(), _zero_linear(hidden, 1))
+        self.indirect = nn.Sequential(nn.Linear(2, INDIRECT_HIDDEN), nn.GELU(), _zero_linear(INDIRECT_HIDDEN, 1))
         with torch.no_grad():
             self.indirect[-1].bias.fill_(INDIRECT_INIT)
         self.register_buffer('curves', torch.tensor([RING_CURVES[k] for k in RING_CURVES]), persistent=False)    # (6, 2, 4)

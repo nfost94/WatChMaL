@@ -31,6 +31,8 @@ transforms:
     masked_fraction: [0.25, 0.75]     # per view, uniform: at least this fraction of the hits is masked (the last patch can overshoot)
     patch_radius_cm: [200.0, 600.0]   # per patch, uniform
     unhit_per_masked: 1.0             # unhit queries per view <= this x masked hits (weighted back to all patch PMTs)
+    charge_step: 0.3                  # the digitiser's raw charge grid in the training data (asked-for hits' targets jittered across it)
+    time_step_ns: 0.1                 # its time grid, ns
     time_noise_ns: 1.0                # on the visible hits
     charge_noise: 0.05                # relative, on the visible hits
   ConvertAndToDict:

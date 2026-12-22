@@ -23,8 +23,11 @@ The two models differ only in how the query rows (masked hits and unhit PMTs: po
   also trains with nothing masked (the track autoencoder, FullReconViews).
 Both: the hit head (heads.TrackLightHead) reads the query rows' states with the final tracks' light.
 
-Rings start blurred by blur_deg[0], shrinking to blur_deg[1] over blur_steps training steps; the delayed tracks' arrival
-peaks start widened by delayed_blur_ns, shrinking to 0 over the same steps.
+Rings start blurred by BLUR_DEG[0], shrinking to BLUR_DEG[1] over BLUR_STEPS training steps; the delayed tracks' arrival
+peaks start widened by DELAYED_BLUR_NS, shrinking to 0 over the same steps.
+
+Called as model(data), data a batch of views (ssl_views.py): it reads x = [time, charge, x, y, z] (normalised; feat_norm
+is the Normalize's), batch, view_id, masked, recon_target and censored.
 
 Overlap penalty (self.penalty after each forward, overlap_weight x its mean over the views; the engine adds its gradient, not
 its value): for each pair of tracks, the cosine between their direct light over the view's query PMTs, above OVERLAP_FREE,
@@ -47,9 +50,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from watchmal.dataset.graph.ssl_views import view_groups
 from watchmal.model.cherp_ssl.heads import NUM_COLUMNS, TrackLightHead
 from watchmal.model.cherp_ssl.layers import (
-    AttentionLayer, DenseTokenAttentionLayer, TokenTransformerBlock, _zero_linear, block_layout, make_norm,
+    AttentionLayer, DenseTokenAttentionLayer, DynamicTanh, TokenTransformerBlock, _zero_linear, block_layout,
     position_fourier, time_fourier,
 )
 from watchmal.model.cherp_ssl.track_layers import TrackReadLayer, TrackWriteLayer
@@ -58,6 +62,13 @@ from watchmal.model.cherp_ssl.track_light import LENGTH_SCALE_CM, NUM_TRACK, Tra
 OVERLAP_FREE = 0.5
 OVERLAP_NS = 50.0
 NUM_THETA_INPUTS = 11      # CheRPTrackBottleneckSSL.theta_inputs
+TIME_COL, CHARGE_COL, POS_COLS = 0, 1, (2, 3, 4)    # data.x = [time, charge, x, y, z]
+POS_FOURIER_BANDS = 11
+TIME_FOURIER_BANDS = 11
+BLOCK_SIZE = 64            # rows per block of the blocked layout
+BLUR_DEG = (15.0, 0.0)     # the rings' extra blur at the first training step and from BLUR_STEPS on
+BLUR_STEPS = 10000
+DELAYED_BLUR_NS = 100.0    # extra width of the delayed tracks' arrival peaks at the first step, 0 from BLUR_STEPS on
 
 
 def bf16():
@@ -80,49 +91,42 @@ class _TrackSSL(nn.Module):
         self,
         in_channels,
         hidden_channels,
-        num_track_writes,                ##TrackWriteLayers in t2n_layers after the plain ones
-        block_size=64, ##hits per block of the blocked layout
-        num_layers=4, ##the first num_plain_layers plain, the rest through the tracks
+        num_track_writes,          ##TrackWriteLayers in t2n_layers after the plain ones
+        feat_norm,                 ##the Normalize's [[max ...], [min ...]] of data.x
+        num_layers=4,              ##the first num_plain_layers plain, the rest through the tracks
         num_plain_layers=1,
         num_heads=8,
-        num_tracks=6, ##track tokens: one track each
-        num_delayed=2, ##of them, the last ones: delayed tracks
-        num_registers=12, ##token blocks only
+        num_tracks=6,              ##track tokens: one track each
+        num_delayed=2,             ##of them, the last ones: delayed tracks
+        num_registers=12,          ##token blocks only
         token_layers_per_step=4,
-        pos_fourier_bands=11,
-        pos_cols=(2, 3, 4),
-        time_fourier_bands=11,
-        time_col=0,
-        charge_col=1,
-        norm_type='dyt',
-        frame_hidden=32, ##width of the learned bias MLPs
-        hit_pos_norm=(-3300.0, 3300.0), ##[min, max] of the Normalize, cm
-        hit_time_norm=(550.0, 1900.0), ##[min, max] of the Normalize, ns
-        blur_deg=(15.0, 0.0), ##the rings' extra blur at the start and from blur_steps on
-        blur_steps=10000, ##training steps
-        delayed_blur_ns=100.0, ##extra width of the delayed tracks' arrival peaks at the start, 0 from blur_steps on
-        overlap_weight=0.1, ##of the overlap penalty (self.penalty)
+        overlap_weight=0.1,        ##of the overlap penalty (self.penalty)
+        dark_mu=0.0063,            ##the head's: dark-noise PE per PMT per readout window, fixed
+        log_light_correction=0.5,  ##the head's: a query row scales its light by at most e^(+-this)
+        time_correction_ns=5.0,    ##the head's: and shifts its time by at most this
         use_compile=True,
-        head=None, ##TrackLightHead's settings
     ):
         super().__init__()
         if not 1 <= num_plain_layers < num_layers:
             raise ValueError("num_plain_layers must be at least 1 and leave at least one Cherenkov layer")
+        hi, lo = feat_norm[0], feat_norm[1]
+        if len({(float(lo[c]), float(hi[c])) for c in POS_COLS}) != 1:
+            raise ValueError("feat_norm must give x, y and z the same range")
         self.hidden_channels       = hidden_channels
-        self.block_size            = block_size
+        self.block_size            = BLOCK_SIZE
         self.num_layers            = num_layers
         self.num_plain_layers      = num_plain_layers
         self.num_tracks            = num_tracks
-        self.pos_fourier_bands     = pos_fourier_bands
-        self.pos_cols              = list(pos_cols)
-        self.time_fourier_bands    = time_fourier_bands
-        self.time_col              = time_col
-        self.charge_col            = charge_col
-        self.hit_pos_norm          = tuple(float(v) for v in hit_pos_norm)
-        self.hit_time_norm         = tuple(float(v) for v in hit_time_norm)
-        self.blur_range            = tuple(math.radians(float(v)) for v in blur_deg)
-        self.blur_steps            = int(blur_steps)
-        self.delayed_blur_ns       = float(delayed_blur_ns)
+        self.pos_fourier_bands     = POS_FOURIER_BANDS
+        self.pos_cols              = list(POS_COLS)
+        self.time_fourier_bands    = TIME_FOURIER_BANDS
+        self.time_col              = TIME_COL
+        self.charge_col            = CHARGE_COL
+        self.hit_pos_norm          = (float(lo[POS_COLS[0]]), float(hi[POS_COLS[0]]))   # cm
+        self.hit_time_norm         = (float(lo[TIME_COL]), float(hi[TIME_COL]))         # ns
+        self.blur_range            = tuple(math.radians(v) for v in BLUR_DEG)
+        self.blur_steps            = BLUR_STEPS
+        self.delayed_blur_ns       = DELAYED_BLUR_NS
         self.overlap_weight        = float(overlap_weight)
         self.use_compile           = use_compile
         self.register_buffer('step', torch.zeros((), dtype=torch.long))   # training forwards so far, for the blur
@@ -136,39 +140,33 @@ class _TrackSSL(nn.Module):
         self.token_init = nn.Parameter(token_init.reshape(-1))   # learned; 1-D, so no weight decay
 
         self.encoder = nn.Sequential(
-                nn.Linear(in_channels + 6 * pos_fourier_bands + 2 * time_fourier_bands + 1, hidden_channels),
+                nn.Linear(in_channels + 6 * POS_FOURIER_BANDS + 2 * TIME_FOURIER_BANDS + 1, hidden_channels),
                 nn.GELU(),
-                make_norm(norm_type, hidden_channels),
+                DynamicTanh(hidden_channels),
                 nn.Linear(hidden_channels, hidden_channels))
         num_track_layers = num_layers - num_plain_layers
         self.n2t_layers = nn.ModuleList([
-            AttentionLayer(hidden_channels, num_heads, 0.0, pre_norm=True, use_compile=use_compile, norm_type=norm_type,
-                           count_feature=True)
-            for _ in range(num_plain_layers)
+            AttentionLayer(hidden_channels, num_heads, use_compile=use_compile) for _ in range(num_plain_layers)
         ])
         self.ring_layers = nn.ModuleList([
-            TrackReadLayer(hidden_channels, num_heads, frame_hidden=frame_hidden, norm_type=norm_type)
-            for _ in range(num_track_layers)
+            TrackReadLayer(hidden_channels, num_heads) for _ in range(num_track_layers)
         ])
         self.t2n_layers = nn.ModuleList(
-            [DenseTokenAttentionLayer(hidden_channels, num_heads, 0.0, pre_norm=True, use_compile=use_compile,
-                                      norm_type=norm_type) for _ in range(num_plain_layers)]
-            + [TrackWriteLayer(hidden_channels, num_heads, frame_hidden=frame_hidden, norm_type=norm_type)
-               for _ in range(num_track_writes)])
+            [DenseTokenAttentionLayer(hidden_channels, num_heads, use_compile=use_compile) for _ in range(num_plain_layers)]
+            + [TrackWriteLayer(hidden_channels, num_heads) for _ in range(num_track_writes)])
         self.token_transformers = nn.ModuleList([
-            TokenTransformerBlock(hidden_channels, num_heads, 0.0, pre_norm=True, norm_type=norm_type)
-            for _ in range(num_layers * self.token_layers_per_step)
+            TokenTransformerBlock(hidden_channels, num_heads) for _ in range(num_layers * self.token_layers_per_step)
         ])
 
         def theta_head(last):
-            return nn.Sequential(make_norm(norm_type, hidden_channels), nn.Linear(hidden_channels, hidden_channels),
+            return nn.Sequential(DynamicTanh(hidden_channels), nn.Linear(hidden_channels, hidden_channels),
                                  nn.GELU(), last)
         self.theta_init_head  = theta_head(nn.Linear(hidden_channels, NUM_TRACK))
         self.theta_step_heads = nn.ModuleList([theta_head(_zero_linear(hidden_channels, NUM_TRACK))   # starts at no change
                                                for _ in range(num_track_layers)])
         self.track_light = TrackDials(num_delayed)
         self.register_buffer('is_delayed', (torch.arange(num_tracks) >= num_tracks - num_delayed).float(), persistent=False)
-        self.hit_head = TrackLightHead(hidden_channels, time_norm=self.hit_time_norm, **(head or {}))
+        self.hit_head = TrackLightHead(hidden_channels, self.hit_time_norm, dark_mu, log_light_correction, time_correction_ns)
 
     def finish_init(self, *more_layers):
         """Compile the frame and the Cherenkov layers (more_layers: the model's own), if use_compile."""
@@ -270,10 +268,13 @@ class _TrackSSL(nn.Module):
         """After the last Cherenkov layer, with the final tracks: the query rows' states and the frame at them."""
         raise NotImplementedError
 
-    def forward(self, x, batch, batch_size, masked, target, censored):
-        """x (N, in_channels) every row of the views, sorted by view; masked (N,) bool, the query rows; target (Q, 2),
-        censored (Q,) in the order of x[masked]. Returns the head's columns there."""
-        B, C = batch_size, self.hidden_channels
+    def forward(self, data):
+        """data: a batch of views (module docstring). Returns the head's columns (Q, NUM_COLUMNS) at the query rows
+        x[masked], in that order."""
+        batch, B = view_groups(data)
+        x, masked = data.x, data.masked
+        target, censored = data.recon_target[masked], data.censored[masked]
+        C = self.hidden_channels
         blur = self.blur()
         time_blur = self.delayed_blur_ns * (1.0 - self.progress()) * self.is_delayed
         if self.training:
@@ -337,8 +338,8 @@ class _TrackSSL(nn.Module):
 class CheRPTrackSSL(_TrackSSL):
     """The query rows read the track tokens through the frame in every Cherenkov layer (module docstring). Masked views only:
     with nothing masked the tokens would hand the query rows their answer."""
-    def __init__(self, in_channels, hidden_channels, num_layers=4, num_plain_layers=1, **settings):
-        super().__init__(in_channels, hidden_channels, num_layers - num_plain_layers, num_layers=num_layers,
+    def __init__(self, in_channels, hidden_channels, feat_norm, num_layers=4, num_plain_layers=1, **settings):
+        super().__init__(in_channels, hidden_channels, num_layers - num_plain_layers, feat_norm, num_layers=num_layers,
                          num_plain_layers=num_plain_layers, **settings)
         self.finish_init()
 
@@ -354,15 +355,13 @@ class CheRPTrackSSL(_TrackSSL):
 
 class CheRPTrackBottleneckSSL(_TrackSSL):
     """The query rows read only tokens made from the final tracks' numbers (module docstring). Masked or whole-event views."""
-    def __init__(self, in_channels, hidden_channels, num_layers=4, num_plain_layers=1, readout_layers=2, norm_type='dyt',
-                 frame_hidden=32, num_heads=8, **settings):
-        super().__init__(in_channels, hidden_channels, num_layers - num_plain_layers - 1, num_layers=num_layers,
-                         num_plain_layers=num_plain_layers, norm_type=norm_type, frame_hidden=frame_hidden,
-                         num_heads=num_heads, **settings)
+    def __init__(self, in_channels, hidden_channels, feat_norm, num_layers=4, num_plain_layers=1, readout_layers=2,
+                 num_heads=8, **settings):
+        super().__init__(in_channels, hidden_channels, num_layers - num_plain_layers - 1, feat_norm, num_layers=num_layers,
+                         num_plain_layers=num_plain_layers, num_heads=num_heads, **settings)
         self.theta_token = nn.Sequential(nn.Linear(NUM_THETA_INPUTS, hidden_channels), nn.GELU(),
-                                         make_norm(norm_type, hidden_channels), nn.Linear(hidden_channels, hidden_channels))
-        self.readout_layers = nn.ModuleList([TrackWriteLayer(hidden_channels, num_heads, frame_hidden=frame_hidden,
-                                                             norm_type=norm_type) for _ in range(readout_layers)])
+                                         DynamicTanh(hidden_channels), nn.Linear(hidden_channels, hidden_channels))
+        self.readout_layers = nn.ModuleList([TrackWriteLayer(hidden_channels, num_heads) for _ in range(readout_layers)])
         self.finish_init(*self.readout_layers)
 
     def theta_inputs(self, theta):

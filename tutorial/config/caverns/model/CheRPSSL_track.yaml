@@ -2,33 +2,18 @@
 # Cherenkov layer. Masked views only (main/ssl_track_masked.yaml).
 
 _target_: watchmal.model.cherp_ssl.track_ssl.CheRPTrackSSL
-in_channels: 5          # data.x = [time, charge, x, y, z]
+in_channels: 5                # data.x = [time, charge, x, y, z]
 hidden_channels: 128
 num_heads: 8
-num_layers: 4           # 1 plain + 3 Cherenkov
+num_layers: 4                 # 1 plain + 3 Cherenkov
 num_plain_layers: 1
 num_tracks: 6
-num_delayed: 2          # of them: delayed tracks, at least 100 ns after the prompt ones
-num_registers: 12       # token blocks only
+num_delayed: 2                # of them: delayed tracks, at least 100 ns after the prompt ones
+num_registers: 12             # token blocks only
 token_layers_per_step: 4
-pos_fourier_bands: 11
-pos_cols: [2, 3, 4]
-time_fourier_bands: 11
-time_col: 0
-charge_col: 1
-norm_type: dyt
-block_size: 64
-frame_hidden: 32        # the learned (bounded) part of the attention bias, both ways
-# [min, max] of the Normalize in data/transforms/ssl_*.yaml (feat_norm): change them together
-hit_pos_norm: [-3300.0, 3300.0]   # cm
-hit_time_norm: [550.0, 1900.0]    # ns
-blur_deg: [15.0, 0.0]   # blur added to every ring, from the first to the blur_steps-th training step; not learned
-blur_steps: 10000       # training steps
-delayed_blur_ns: 100.0  # extra width of the delayed tracks' arrival peaks, shrinking to 0 over blur_steps
-overlap_weight: 0.1     # not tuned
-
-head:
-  hidden_dim: 128
-  dark_mu: 0.0063                 # PE per PMT per window, fixed: the real rate, 4.6725 kHz x 1,350 ns
-  log_light_correction: 0.5       # a query row's state scales its light by at most e^(+-0.5)
-  time_correction_ns: 5.0         # and shifts its time by at most this
+overlap_weight: 0.1           # not tuned
+dark_mu: 0.0063               # dark-noise PE per PMT per readout window, fixed: 4.6725 kHz x 1,350 ns
+log_light_correction: 0.5     # a query row's state scales its light by at most e^(+-0.5)
+time_correction_ns: 5.0       # and shifts its time by at most this
+use_compile: True
+feat_norm: ${data.transforms.transforms.Normalize.feat_norm}

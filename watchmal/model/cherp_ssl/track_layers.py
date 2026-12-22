@@ -12,7 +12,7 @@ values:
   per head the logsumexp of its scores less seen (excess, on a fine scale: above, the track is too dim).
 - TrackWriteLayer (t2n): each row reads its event's tracks; fixed bias log(share + SHARE_FLOOR). So a row knows which track
   explains it, and how late it is on that one.
-pre_norm, residual. Softmax over an event's hits in pieces (blocks), as layers.CompiledLayerCore.
+Pre-norm (DyT), residual. Softmax over an event's hits in pieces (blocks), as layers.CompiledLayerCore.
 """
 import math
 
@@ -20,11 +20,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from watchmal.model.cherp_ssl.layers import _zero_linear, make_norm, to_heads
+from watchmal.model.cherp_ssl.layers import DynamicTanh, _zero_linear, to_heads
 
 RING_FLOOR = 0.1                  # a hit off the ring keeps ~1/10 of the weight of one on it
 SHARE_FLOOR = 0.1                 # a track explaining none of a hit's light keeps ~1/10 of the weight of one explaining it all
 BIAS_MAX = 2.0                    # the learned part of the attention bias
+FRAME_HIDDEN = 32                 # width of the learned bias MLPs
 LSE_GAIN = 5.0                    # a 2% difference in light moves TrackReadLayer's comparison by 0.1
 NUM_FEATURES = 12                 # the geometry (9) and lateness (3) of a (row, track) pair
 NUM_PAIR = NUM_FEATURES + 2       # with the track's share of the light and that light: the pair features
@@ -41,7 +42,7 @@ def track_offsets(features):
 
 class TrackReadLayer(nn.Module):
     """n2t: the tracks read the visible hits (module docstring)."""
-    def __init__(self, hidden_channels, num_heads, frame_hidden=32, norm_type='layernorm'):
+    def __init__(self, hidden_channels, num_heads):
         super().__init__()
         assert hidden_channels % num_heads == 0
         self.num_heads = num_heads
@@ -50,9 +51,9 @@ class TrackReadLayer(nn.Module):
         self.q_proj = nn.Linear(hidden_channels, hidden_channels, bias=False)
         self.k_proj = nn.Linear(hidden_channels, hidden_channels, bias=False)
         self.v_proj = nn.Linear(hidden_channels, hidden_channels, bias=False)
-        self.norm_q  = make_norm(norm_type, hidden_channels)
-        self.norm_kv = make_norm(norm_type, hidden_channels)
-        self.bias_mlp = nn.Sequential(nn.Linear(NUM_PAIR, frame_hidden), nn.GELU(), _zero_linear(frame_hidden, num_heads))
+        self.norm_q  = DynamicTanh(hidden_channels)
+        self.norm_kv = DynamicTanh(hidden_channels)
+        self.bias_mlp = nn.Sequential(nn.Linear(NUM_PAIR, FRAME_HIDDEN), nn.GELU(), _zero_linear(FRAME_HIDDEN, num_heads))
         self.mlp_l1 = nn.Linear(2 * hidden_channels + num_heads * (2 + NUM_OFFSETS) + 3, hidden_channels)
         self.mlp_l2 = nn.Linear(hidden_channels, hidden_channels)
 
@@ -106,7 +107,7 @@ class TrackReadLayer(nn.Module):
 
 class TrackWriteLayer(nn.Module):
     """t2n: the rows read their event's tracks (module docstring)."""
-    def __init__(self, hidden_channels, num_heads, frame_hidden=32, norm_type='layernorm'):
+    def __init__(self, hidden_channels, num_heads):
         super().__init__()
         self.num_heads = num_heads
         self.head_dim  = hidden_channels // num_heads
@@ -114,9 +115,9 @@ class TrackWriteLayer(nn.Module):
         self.q_proj = nn.Linear(hidden_channels, hidden_channels, bias=False)
         self.k_proj = nn.Linear(hidden_channels, hidden_channels, bias=False)
         self.v_proj = nn.Linear(hidden_channels, hidden_channels, bias=False)
-        self.norm_q  = make_norm(norm_type, hidden_channels)
-        self.norm_kv = make_norm(norm_type, hidden_channels)
-        self.bias_mlp = nn.Sequential(nn.Linear(NUM_PAIR, frame_hidden), nn.GELU(), _zero_linear(frame_hidden, num_heads))
+        self.norm_q  = DynamicTanh(hidden_channels)
+        self.norm_kv = DynamicTanh(hidden_channels)
+        self.bias_mlp = nn.Sequential(nn.Linear(NUM_PAIR, FRAME_HIDDEN), nn.GELU(), _zero_linear(FRAME_HIDDEN, num_heads))
         self.mlp_l1 = nn.Linear(2 * hidden_channels + num_heads * NUM_PAIR, hidden_channels)
         self.mlp_l2 = nn.Linear(hidden_channels, hidden_channels)
 

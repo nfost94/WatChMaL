@@ -1,13 +1,14 @@
 """
 TrackLightHead, the hit head of the track models (track_ssl.py): the per-PMT likelihood [F1] at each query row, from the
 tracks' expected light there and the row's state. Its density has learned parameters, so it is evaluated inside the
-model's forward, at the targets the engine passes in (HitReconLoss.dequantise, watchmal/loss/hit_recon.py).
+model's forward, at the dequantised targets the views give (watchmal/dataset/graph/ssl_views.py _Dequantise).
 Tags [F1]-[F7] and the references: cherp_ssl/__init__.py.
 
 Expected light: each track's direct and indirect light and arrival time at the row come from the tracks (track_light.py,
 [F2], [F4]). The row's state corrects them within fixed limits: the light by a factor e^(+-log_light_correction), the time
 by +-time_correction_ns. The limits keep the hits predicted from the tracks. mu = the tracks' light + a fixed dark floor.
-The shapes below have parameters that are learned functions of the light (_ShapeNet), shared by every PMT and event:
+The shapes below have parameters that are learned functions of the light (_ShapeNet), shared by every PMT and event; their sizes and ranges are
+the module constants:
 - unhit [F7]: P(unhit) = exp(-eff mu), eff in (0, 1) a learned function of log mu;
 - charge [F6]: a mixture of num_charge_components Gaussians in normalised log charge, parameters from log mu. A hit in the
   zero-charge cell is scored as the mixture's probability below the cell's edge;
@@ -39,6 +40,13 @@ NUM_COLUMNS = len(COLUMNS)
 HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 Z84 = 0.9944578832097535          # the standard normal's 84.13% point (+1 sigma)
 LOG_MU_SCALE = 4.0                # log mu is divided by this before the shared shape networks
+SHAPE_HIDDEN = 64                 # width of the shape networks
+NUM_CHARGE_COMPONENTS = 3         # Gaussians in the charge mixture [F6]
+LOG_SCALE_RANGE = (-10.0, 3.0)    # clamp of every log width
+LOG_MU_RANGE = (-20.0, 8.0)       # clamp of each track's log light
+TIME_WINDOW = (0.0, 1.0)          # the dark floor's uniform time range, normalised
+EFFICIENCY_INIT = 0.98            # starting threshold efficiency [F7]
+CHARGE_BISECTION_STEPS = 24       # for the charge quantiles
 
 
 def _mlp(in_dim, hidden_dim):
@@ -82,32 +90,31 @@ def _log_scattered(r, offset, log_sigma, log_gamma):
 
 
 class TrackLightHead(nn.Module):
-    """The module docstring's head. time_norm: [min, max] of the Normalize's time (ns); dark_mu: the dark-noise PE per PMT
-    per readout window, fixed."""
-    def __init__(self, in_dim, hidden_dim=128, time_norm=(550.0, 1900.0), dark_mu=0.0698, log_light_correction=0.5,
-                 time_correction_ns=5.0, shape_hidden_dim=64, num_charge_components=3, log_scale_range=(-10.0, 3.0),
-                 log_mu_range=(-20.0, 8.0), time_window=(0.0, 1.0), efficiency_init=0.98, charge_bisection_steps=24):
+    """The module docstring's head. in_dim: the query rows' state width (also the trunk's); time_norm: [min, max] of the
+    Normalize's time (ns); dark_mu: the dark-noise PE per PMT per readout window, fixed; log_light_correction,
+    time_correction_ns: the bounds of the rows' corrections."""
+    def __init__(self, in_dim, time_norm, dark_mu, log_light_correction, time_correction_ns):
         super().__init__()
-        self.num_charge_components = K = int(num_charge_components)
-        self.log_scale_range = tuple(log_scale_range)
-        self.log_mu_range = tuple(log_mu_range)
-        self.time_window = tuple(float(v) for v in time_window)
-        self.charge_bisection_steps = int(charge_bisection_steps)
+        self.num_charge_components = K = NUM_CHARGE_COMPONENTS
+        self.log_scale_range = LOG_SCALE_RANGE
+        self.log_mu_range = LOG_MU_RANGE
+        self.time_window = TIME_WINDOW
+        self.charge_bisection_steps = CHARGE_BISECTION_STEPS
         self.time_lo, self.time_span = float(time_norm[0]), float(time_norm[1]) - float(time_norm[0])
         self.log_light_correction = float(log_light_correction)
         self.time_correction = float(time_correction_ns) / self.time_span
 
-        self.trunk = _mlp(in_dim, hidden_dim)
-        self.out = _zero_linear(hidden_dim, 3)          # the corrections: direct light, indirect light, time; start at 0
+        self.trunk = _mlp(in_dim, in_dim)
+        self.out = _zero_linear(in_dim, 3)          # the corrections: direct light, indirect light, time; start at 0
         self.register_buffer('log_mu_dark', torch.tensor(math.log(dark_mu)))
-        self.efficiency = nn.Sequential(nn.Linear(1, shape_hidden_dim), nn.GELU(), _zero_linear(shape_hidden_dim, 1))
-        self.direct_shape = _ShapeNet(shape_hidden_dim, 2)       # offset, log sigma
-        self.scattered_shape = _ShapeNet(shape_hidden_dim, 3)    # offset, log sigma, log gamma
+        self.efficiency = nn.Sequential(nn.Linear(1, SHAPE_HIDDEN), nn.GELU(), _zero_linear(SHAPE_HIDDEN, 1))
+        self.direct_shape = _ShapeNet(SHAPE_HIDDEN, 2)       # offset, log sigma
+        self.scattered_shape = _ShapeNet(SHAPE_HIDDEN, 3)    # offset, log sigma, log gamma
         means = torch.linspace(-0.5, 0.5, K) if K > 1 else torch.zeros(1)
-        self.charge_shape = _ShapeNet(shape_hidden_dim, 3 * K,  # K weight logits, K means, K log sigmas
+        self.charge_shape = _ShapeNet(SHAPE_HIDDEN, 3 * K,  # K weight logits, K means, K log sigmas
                                       bias_init=torch.cat([torch.zeros(K), means, torch.zeros(K)]))
         with torch.no_grad():                                    # starts near the data's scales
-            self.efficiency[-1].bias.fill_(math.log(efficiency_init / (1.0 - efficiency_init)))
+            self.efficiency[-1].bias.fill_(math.log(EFFICIENCY_INIT / (1.0 - EFFICIENCY_INIT)))
             self.direct_shape.out.bias[1] = math.log(50.0 / self.time_span)
             self.scattered_shape.out.bias[1:] = torch.tensor([50.0, 100.0]).div(self.time_span).log()
             self.charge_shape.out.bias[K:2 * K] = torch.linspace(0.05, 0.4, K)      # log1p(PE) / log1p(1000)
