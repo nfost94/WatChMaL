@@ -45,9 +45,11 @@ The parts that follow fiTQun, in the order of its likelihood (the tags are used 
   [F5] Time likelihood: direct and scattered light taken separately and merged by their predicted intensities, track by
        track [Jiang, Sec. 5.1]. heads.TrackLightHead; the scattered shape is fiTQun's ftsct.
   [F6] Charge likelihood f_q(q | mu) [Jiang, Sec. 5.1]: here a learned Gaussian mixture in log charge, a function of mu.
-  [F7] Unhit probability P(unhit | mu) [Jiang, Eq. (5)]: here exp(-eff(mu) mu), eff a learned threshold efficiency.
-  Not from fiTQun: the dark-noise floor in mu and in the time likelihood, the bounded learned corrections, and
-  everything that uses tokens.
+  [F7] Unhit probability P(unhit | mu) [Jiang, Eq. (5)]: here exp(-EFFICIENCY mu), EFFICIENCY fixed.
+  Not from fiTQun: the dark-noise floor in mu and in the time likelihood, CheRPTrackSSL's per-row nudges (zero mean over
+  each view), and everything that uses tokens.
+  No absolute offsets: the light yield (track_light.LOG_YIELD) and the efficiency are fixed and the direct-time offset is
+  0 at 1 PE, so nothing learned can rescale every track's light or shift every t0 (conventions, not calibrations).
 
 References:
   [Jiang]     M. Jiang et al. (Super-Kamiokande), "Atmospheric neutrino oscillation analysis with improved event

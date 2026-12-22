@@ -37,10 +37,6 @@ defaults:
 
   - _self_
 
-model:                        # the head's bounded corrections twice as free as with masked views
-  log_light_correction: 1.0
-  time_correction_ns: 10.0
-
 tasks:
   train:
     epochs: 5

@@ -19,7 +19,8 @@ cumulative of the edge shape (two logistics around tc, sharp and shoulder):
     arrival  = t0 + s / c + path n / c,   s the emission point, held within the track
 That is light made evenly along the track, each part of it at tc up to the edge shape, corrected for distance,
 transmission and angular acceptance as in [F2]; the indirect curve stands in for fiTQun's scattering function. yield
-(PE cm^2 per photon) is one learned number for the detector; f = 0.1 + 0.9 cos(incidence). The model's blur (radians) is
+(PE cm^2 per photon) is one fixed number, LOG_YIELD: it sets the unit of the light, so it is held, not learned (a learned
+yield trades with every track's ln N and the light scale drifts); f = 0.1 + 0.9 cos(incidence). The model's blur (radians) is
 added in quadrature to both widths. Approximations: the light even along the track (a shower's is not), beta = 1 in the
 arrival time, one attenuation length.
 
@@ -62,7 +63,7 @@ TYPE_LIMIT = 3.0                              # the type's sigmoid is used withi
 START_NS = 900.0                              # the prompt tracks; the window is 550-1900 ns
 DELAY_MIN_NS, WINDOW_END_NS = 100.0, 1900.0   # a delayed track's t0: at least this after the prompt time, up to the end
 T0_SCALE_NS = 100.0
-YIELD_INIT = -9.58                            # ln PE per photon at 10 m, starting value (from true single rings)
+LOG_YIELD = -9.58                             # ln PE per photon at 10 m, fixed: the light's unit (a convention, not a calibration)
 INDIRECT_MAX = 0.5                            # the indirect light, at most the direct light's average over all directions
 INDIRECT_INIT = -3.0                          # its curve's start: sigmoid(-3) = 5% of that maximum
 NUM_SETTINGS = 13                             # TrackDials.settings, per track
@@ -78,11 +79,10 @@ def pmt_normals(pos):
 
 
 class TrackDials(nn.Module):
-    """The light of each track at each PMT (module docstring). Learned: the light yield and the curve of the indirect light."""
+    """The light of each track at each PMT (module docstring). Learned: the curve of the indirect light."""
     def __init__(self, num_delayed=2):
         super().__init__()
         self.num_delayed = int(num_delayed)
-        self.log_yield = nn.Parameter(torch.tensor(YIELD_INIT))
         self.indirect = nn.Sequential(nn.Linear(2, INDIRECT_HIDDEN), nn.GELU(), _zero_linear(INDIRECT_HIDDEN, 1))
         with torch.no_grad():
             self.indirect[-1].bias.fill_(INDIRECT_INIT)
@@ -170,7 +170,7 @@ class TrackDials(nn.Module):
         log_sharp, log_ring = edge(sharp)
         log_wide, _ = edge(wide)
         log_edge = torch.logaddexp(F.logsigmoid(-logit_wide) + log_sharp, F.logsigmoid(logit_wide) + log_wide)
-        log_n = self.log_yield.float() + ln_n                                                # PE at 10 m per unit of profile
+        log_n = LOG_YIELD + ln_n                                                             # PE at 10 m per unit of profile
         near = torch.log(path / (rho ** 2 + (0.05 * path) ** 2) * (1000.0 ** 2) / length)
         log_direct = log_n + log_edge + near - path / ATTENUATION_CM + torch.log(facing)
 

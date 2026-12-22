@@ -15,13 +15,15 @@ Encoder (num_layers, of them the first num_plain_layers plain):
   tracks are corrected, the frame is recomputed, and the visible hits read the tracks through it (TrackWriteLayer; not after
   the last layer, where nothing reads them).
 The two models differ only in how the query rows (masked hits and unhit PMTs: position and the mask flag) are decoded:
-- CheRPTrackSSL: each query row reads the track tokens through the frame in every Cherenkov layer. The tokens have read
-  the visible hits, so only masking keeps the answer from the query rows.
-- CheRPTrackBottleneckSSL: the query rows read nothing from the encoder but the final tracks' numbers: each track's final
-  theta becomes a token (an MLP of direction, vertex, t0, ln N, type, length, delayed or not), read through the final frame
-  readout_layers times. Light can only be explained by a track's numbers, so it
-  also trains with nothing masked (the track autoencoder, FullReconViews).
-Both: the hit head (heads.TrackLightHead) reads the query rows' states with the final tracks' light.
+- CheRPTrackBottleneckSSL (track-only decoding): the hits are predicted from the final tracks' light alone, through the
+  head's learned mapping from light to hit, charge and time (heads.TrackLightHead); nothing else reaches the prediction.
+  Light can only be explained by the tracks, so it also trains with nothing masked (the track autoencoder,
+  FullReconViews).
+- CheRPTrackSSL (latent reading, a separate method): each query row reads the track tokens through the frame in every
+  Cherenkov layer, and its state nudges that row's light (log, at most +-log_light_correction) and time (at most
+  +-time_correction_ns); the nudges average to zero over each view, so they move light and time between the PMTs of an
+  event but cannot shift every track's light or t0. The tokens have read the visible hits, so only masking keeps the answer
+  from the query rows.
 
 Rings start blurred by BLUR_DEG[0], shrinking to BLUR_DEG[1] over BLUR_STEPS training steps; the delayed tracks' arrival
 peaks start widened by DELAYED_BLUR_NS, shrinking to 0 over the same steps.
@@ -51,17 +53,16 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from watchmal.dataset.graph.ssl_views import view_groups
-from watchmal.model.cherp_ssl.heads import NUM_COLUMNS, TrackLightHead
+from watchmal.model.cherp_ssl.heads import NUM_COLUMNS, TrackLightHead, _mlp
 from watchmal.model.cherp_ssl.layers import (
     AttentionLayer, DenseTokenAttentionLayer, DynamicTanh, TokenTransformerBlock, _zero_linear, block_layout,
     position_fourier, time_fourier,
 )
 from watchmal.model.cherp_ssl.track_layers import TrackReadLayer, TrackWriteLayer
-from watchmal.model.cherp_ssl.track_light import LENGTH_SCALE_CM, NUM_TRACK, TrackDials
+from watchmal.model.cherp_ssl.track_light import NUM_TRACK, TrackDials
 
 OVERLAP_FREE = 0.5
 OVERLAP_NS = 50.0
-NUM_THETA_INPUTS = 11      # CheRPTrackBottleneckSSL.theta_inputs
 TIME_COL, CHARGE_COL, POS_COLS = 0, 1, (2, 3, 4)    # data.x = [time, charge, x, y, z]
 POS_FOURIER_BANDS = 11
 TIME_FOURIER_BANDS = 11
@@ -102,8 +103,6 @@ class _TrackSSL(nn.Module):
         token_layers_per_step=4,
         overlap_weight=0.1,        ##of the overlap penalty (self.penalty)
         dark_mu=0.0063,            ##the head's: dark-noise PE per PMT per readout window, fixed
-        log_light_correction=0.5,  ##the head's: a query row scales its light by at most e^(+-this)
-        time_correction_ns=5.0,    ##the head's: and shifts its time by at most this
         use_compile=True,
     ):
         super().__init__()
@@ -166,7 +165,7 @@ class _TrackSSL(nn.Module):
                                                for _ in range(num_track_layers)])
         self.track_light = TrackDials(num_delayed)
         self.register_buffer('is_delayed', (torch.arange(num_tracks) >= num_tracks - num_delayed).float(), persistent=False)
-        self.hit_head = TrackLightHead(hidden_channels, self.hit_time_norm, dark_mu, log_light_correction, time_correction_ns)
+        self.hit_head = TrackLightHead(self.hit_time_norm, dark_mu)
 
     def finish_init(self, *more_layers):
         """Compile the frame and the Cherenkov layers (more_layers: the model's own), if use_compile."""
@@ -265,8 +264,12 @@ class _TrackSSL(nn.Module):
         raise NotImplementedError
 
     def query_readout(self, theta, queries, ask, look, ask_frame):
-        """After the last Cherenkov layer, with the final tracks: the query rows' states and the frame at them."""
+        """After the last Cherenkov layer, with the final tracks: the query rows' states (or None) and the frame at them."""
         raise NotImplementedError
+
+    def nudge(self, states, views, num_views):
+        """The query rows' nudges for the head (heads.TrackLightHead), or None. states (Q, C) in query order, views (Q,)."""
+        return None
 
     def forward(self, data):
         """data: a batch of views (module docstring). Returns the head's columns (Q, NUM_COLUMNS) at the query rows
@@ -324,7 +327,8 @@ class _TrackSSL(nn.Module):
         log_direct, log_indirect, arrival = ask_frame[:3]
         self.penalty = self.overlap_weight * self.overlap(log_direct, ask.valid, ask.block_event, theta)
         light = dict(log_direct=log_direct[ask.slot], log_indirect=log_indirect[ask.slot], arrival=arrival[ask.slot], time_blur=time_blur)
-        return self.hit_head(queries[ask.slot], light, target, censored)
+        nudge = None if queries is None else self.nudge(queries[ask.slot], batch[masked], B)
+        return self.hit_head(light, target, censored, nudge)
 
     @torch.no_grad()
     def light_shares(self, theta, pos, event):
@@ -336,11 +340,17 @@ class _TrackSSL(nn.Module):
 
 
 class CheRPTrackSSL(_TrackSSL):
-    """The query rows read the track tokens through the frame in every Cherenkov layer (module docstring). Masked views only:
-    with nothing masked the tokens would hand the query rows their answer."""
-    def __init__(self, in_channels, hidden_channels, feat_norm, num_layers=4, num_plain_layers=1, **settings):
+    """Latent reading (module docstring): the query rows read the track tokens through the frame in every Cherenkov layer and
+    nudge their light and time, the nudges averaging to zero over each view. Masked views only: with nothing masked the
+    tokens would hand the query rows their answer."""
+    def __init__(self, in_channels, hidden_channels, feat_norm, num_layers=4, num_plain_layers=1, log_light_correction=0.5,
+                 time_correction_ns=5.0, **settings):
         super().__init__(in_channels, hidden_channels, num_layers - num_plain_layers, feat_norm, num_layers=num_layers,
                          num_plain_layers=num_plain_layers, **settings)
+        self.register_buffer('nudge_scale', torch.tensor([log_light_correction, log_light_correction, time_correction_ns]),
+                             persistent=False)
+        self.nudge_trunk = _mlp(hidden_channels, hidden_channels)
+        self.nudge_out = _zero_linear(hidden_channels, 3)      # direct light, indirect light, time; start at 0
         self.finish_init()
 
     def query_layer(self, i, tracks, theta, queries, ask, look):
@@ -352,35 +362,23 @@ class CheRPTrackSSL(_TrackSSL):
     def query_readout(self, theta, queries, ask, look, ask_frame):
         return queries, ask_frame
 
+    def nudge(self, states, views, num_views):
+        c = torch.tanh(self.nudge_out(self.nudge_trunk(states)).float())                    # (Q, 3)
+        total = c.new_zeros((num_views, 3)).index_add(0, views, c)
+        count = torch.bincount(views, minlength=num_views).clamp_min(1).to(c.dtype)
+        return (c - (total / count[:, None])[views]) * self.nudge_scale                     # zero mean over each view
+
 
 class CheRPTrackBottleneckSSL(_TrackSSL):
-    """The query rows read only tokens made from the final tracks' numbers (module docstring). Masked or whole-event views."""
-    def __init__(self, in_channels, hidden_channels, feat_norm, num_layers=4, num_plain_layers=1, readout_layers=2,
-                 num_heads=8, **settings):
+    """Track-only decoding (module docstring): the hits come from the final tracks' light alone. Masked or whole-event
+    views."""
+    def __init__(self, in_channels, hidden_channels, feat_norm, num_layers=4, num_plain_layers=1, **settings):
         super().__init__(in_channels, hidden_channels, num_layers - num_plain_layers - 1, feat_norm, num_layers=num_layers,
-                         num_plain_layers=num_plain_layers, num_heads=num_heads, **settings)
-        self.theta_token = nn.Sequential(nn.Linear(NUM_THETA_INPUTS, hidden_channels), nn.GELU(),
-                                         DynamicTanh(hidden_channels), nn.Linear(hidden_channels, hidden_channels))
-        self.readout_layers = nn.ModuleList([TrackWriteLayer(hidden_channels, num_heads) for _ in range(readout_layers)])
-        self.finish_init(*self.readout_layers)
-
-    def theta_inputs(self, theta):
-        """(B, S, NUM_THETA_INPUTS): a track's own numbers and nothing else, each about unit size: direction, vertex / tank,
-        (t0 - middle of the time window) / its half width, (ln N - 11) / 2, type, asinh(length / LENGTH_SCALE_CM), delayed."""
-        d, v, t0, ln_n, length = self.track_light.physical(theta)
-        _, kind = self.track_light.dials(theta)
-        (_, p_hi), (t_lo, t_hi) = self.hit_pos_norm, self.hit_time_norm
-        delayed = self.is_delayed.expand(theta.shape[:2])
-        return torch.cat([d, v / p_hi, torch.stack([(t0 - (t_lo + t_hi) / 2.0) / ((t_hi - t_lo) / 2.0), (ln_n - 11.0) / 2.0,
-                                                    kind, torch.asinh(length / LENGTH_SCALE_CM), delayed], dim=-1)], dim=-1)
+                         num_plain_layers=num_plain_layers, **settings)
+        self.finish_init()
 
     def query_layer(self, i, tracks, theta, queries, ask, look):
         return queries, None
 
     def query_readout(self, theta, queries, ask, look, ask_frame):
-        ask_frame = look(ask, theta)
-        own_tokens = self.theta_token(self.theta_inputs(theta))
-        for layer in self.readout_layers:
-            with bf16():
-                queries = layer(queries, own_tokens, ask_frame[4], ask_frame[5], ask.valid, ask.block_event).float()
-        return queries, ask_frame
+        return None, look(ask, theta)

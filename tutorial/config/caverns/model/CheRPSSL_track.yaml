@@ -13,7 +13,7 @@ num_registers: 12             # token blocks only
 token_layers_per_step: 4
 overlap_weight: 0.1           # not tuned
 dark_mu: 0.0063               # dark-noise PE per PMT per readout window, fixed: 4.6725 kHz x 1,350 ns
-log_light_correction: 0.5     # a query row's state scales its light by at most e^(+-0.5)
+log_light_correction: 0.5     # a query row's nudge scales its light by at most e^(+-0.5) (zero mean over each view)
 time_correction_ns: 5.0       # and shifts its time by at most this
 use_compile: True
 feat_norm: ${data.transforms.transforms.Normalize.feat_norm}
