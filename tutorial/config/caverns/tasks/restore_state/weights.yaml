@@ -1,0 +1,5 @@
+# Start training again from a checkpoint's weights (BaseEngine.restore_state): the weights, the optimizer's moments and
+# the model's buffers come from the file, the schedule starts again from this run's config. List it in the defaults
+# before tasks/train so that it runs first, and set weight_file in the main config.
+weight_file: ???
+restore_scheduler: false

@@ -452,10 +452,15 @@ class BaseEngine(ABC):
 
         return filename
 
-    def restore_state(self, weight_file):
-        """Restore model and (when present) optimizer/scheduler/epoch from a file."""
+    def restore_state(self, weight_file, restore_scheduler=True):
+        """Restore model and (when present) optimizer/scheduler/epoch from a file.
+
+        restore_scheduler=False starts training again from the file's weights: the optimizer keeps its moments but
+        takes its settings (learning rate, momentum, the schedule's ranges) from this run's config, and this run's
+        scheduler starts from its beginning.
+        """
         with open(weight_file, "rb") as f:
-            log.info(f"Restoring state from {weight_file}")
+            log.info(f"Restoring state from {weight_file}" + ("" if restore_scheduler else " (scheduler not restored)"))
             if self.is_distributed:
                 torch.distributed.barrier()
             checkpoint = torch.load(f, map_location=self.device)
@@ -463,8 +468,12 @@ class BaseEngine(ABC):
             self.module.load_state_dict(state_dict)
             if isinstance(checkpoint, dict):
                 if self.optimizer is not None and checkpoint.get("optimizer"):
+                    fresh = [{k: v for k, v in g.items() if k != "params"} for g in self.optimizer.param_groups]
                     self.optimizer.load_state_dict(checkpoint["optimizer"])
-                if self.scheduler is not None and checkpoint.get("scheduler"):
+                    if not restore_scheduler:
+                        for group, settings in zip(self.optimizer.param_groups, fresh):
+                            group.update(settings)
+                if restore_scheduler and self.scheduler is not None and checkpoint.get("scheduler"):
                     try:
                         self.scheduler.load_state_dict(checkpoint["scheduler"])
                     except Exception as e:
