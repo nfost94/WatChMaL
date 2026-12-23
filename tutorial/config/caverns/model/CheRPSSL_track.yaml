@@ -1,5 +1,5 @@
 # watchmal/model/cherp_ssl/track_ssl.py CheRPTrackSSL: the query rows read the track tokens through the tracks' frame in every
-# Cherenkov layer. Masked views only (main/ssl_track_masked.yaml).
+# Cherenkov layer. Masked views only (data/transforms/ssl_masked.yaml).
 
 _target_: watchmal.model.cherp_ssl.track_ssl.CheRPTrackSSL
 in_channels: 5                # data.x = [time, charge, x, y, z]

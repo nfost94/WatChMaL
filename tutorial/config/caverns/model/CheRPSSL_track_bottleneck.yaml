@@ -1,5 +1,5 @@
 # watchmal/model/cherp_ssl/track_ssl.py CheRPTrackBottleneckSSL: track-only decoding, the hits from the final tracks' light alone.
-# Masked views (main/ssl_track_bottleneck_masked.yaml) or the whole event (main/ssl_track_bottleneck_full.yaml).
+# The whole event (data/transforms/ssl_full.yaml) or masked views (ssl_masked.yaml).
 
 _target_: watchmal.model.cherp_ssl.track_ssl.CheRPTrackBottleneckSSL
 in_channels: 5                # data.x = [time, charge, x, y, z]

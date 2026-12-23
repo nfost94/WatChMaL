@@ -1,0 +1,70 @@
+# Self-supervised CheRP training: a few track tokens (direction, vertex, time, light, muon-electron type) read the event's
+# hits, and the hits are rebuilt from the tracks. No labels are used.
+#
+# As written this is the track autoencoder: every hit is shown (data/transforms/ssl_full.yaml) and the hits are decoded from
+# the tracks alone (model/CheRPSSL_track_bottleneck.yaml). To train with part of the detector masked, use
+#   data/transforms@data.transforms: ssl_masked
+# with either model; model/CheRPSSL_track.yaml, whose masked PMTs also read the track tokens, needs masked views.
+#
+# Launch from the repository root:
+#   python main.py \
+#       --config-path tutorial/config/caverns/main --config-name ssl_track \
+#       'hydra.searchpath=[file://tutorial/config/caverns]'
+# Set before launching:
+#   - h5_path, geometry_file and split_path in data/dataset/hk_h5_graph_ssl.yaml;
+#   - total_steps below;
+#   - for a detector or simulation other than HK: the Normalize ranges and the charge and time steps in the data/transforms
+#     file, and dark_mu in the model file.
+# On several GPUs that hang at the start, set NCCL_P2P_DISABLE=1.
+#
+# To start again from a checkpoint's weights, add "- tasks/restore_state: weights" to the defaults, before tasks/train, and
+# set tasks.restore_state.weight_file.
+
+MASTER_PORT: 12391
+find_unused_parameters: False
+seed: 1234
+deterministic: False
+gpu_list: []  # Set to [0, 1, ...] to use specific GPUs
+
+hydra:
+  job:
+    chdir: true
+
+launch_wandb: False  # Set to True if you want to use wandb logging
+
+defaults:
+  # Wandb configuration (only used if launch_wandb: True)
+  - wandb: tutorial
+  - model: CheRPSSL_track_bottleneck
+
+  - engine: ssl
+
+  - data/dataset@data.dataset: hk_h5_graph_ssl
+  - data/transforms@data.transforms: ssl_full
+
+  - tasks/train: ssl_train
+  - sampler@tasks.train.data_loaders.train.sampler_config: subset_random
+  - sampler@tasks.train.data_loaders.validation.sampler_config: subset_random
+
+  - loss@tasks.train.loss: hit_recon
+  - optimizers@tasks.train.optimizers: adamW
+
+  - scheduler@tasks.train.scheduler: onecycle_reg
+
+  - _self_
+
+tasks:
+  train:
+    epochs: 5
+    data_loaders:
+      train:
+        batch_size: 48     # over all GPUs
+      validation:
+        batch_size: 48
+    optimizers:
+      lr: 1.0e-3
+      weight_decay: 0.04
+    scheduler:
+      max_lr: 1.0e-3
+      total_steps: ???     # at least epochs * train events / batch_size; OneCycle stops the run if it is exceeded
+      pct_start: 0.05

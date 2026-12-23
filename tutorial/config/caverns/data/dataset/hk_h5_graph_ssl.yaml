@@ -1,0 +1,19 @@
+# Events for the CheRP SSL training (main/ssl_track.yaml), read from a flat WatChMaL HDF5 file (H5GraphDataset, described in
+# data/dataset/README.md). No labels are used.
+
+# Path to the .npz holding the split indices, with keys train_idxs / val_idxs / test_idxs.
+split_path: /path/to/your/index_list.npz
+
+target_names: ["target"]     # the engine reads it; the SSL training does not use it
+
+dataset_parameters:
+  _target_: watchmal.dataset.graph.h5_graph_dataset.H5GraphDataset
+  h5_path: /path/to/your/events.h5
+  # Every PMT of the detector: the hits' positions, and the unhit PMTs the views add.
+  geometry_file: /path/to/your/geometry.npz
+  geometry_index_by: auto
+  geometry_id_offset: auto
+  # The SSL transforms, model and engine expect these columns in this order.
+  feature_keys: ["time", "charge", "x", "y", "z"]
+  # Any per-event array of the file: loaded because the dataset needs a target, then ignored.
+  target_key: labels

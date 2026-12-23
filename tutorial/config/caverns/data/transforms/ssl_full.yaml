@@ -1,4 +1,4 @@
-# Transforms of the CheRP SSL training on the whole event, nothing masked (the track autoencoder, main/ssl_track_bottleneck_full.yaml).
+# Transforms of the CheRP SSL training on the whole event, nothing masked (the track autoencoder, main/ssl_track.yaml).
 # Only for CheRPTrackBottleneckSSL, whose query rows read nothing but the tracks' numbers.
 # AddUnhitPMTs appends the event's unhit PMTs as rows (time and charge 0), so RandomCylindricalTransform (one rotation / flip
 # of the whole event, shared by every view) and Normalize (time 550-1900 ns, log charge 0-1000, +-3300 cm) act on hits and
